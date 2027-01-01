@@ -101,6 +101,8 @@ printed_has(const char *text)
 	return strstr(printed, text) != NULL;
 }
 
+/* (the board file's feature list: the test's phone lists none, so the WCN3990-only paths stay off) */
+bool darwin_board_has(uint32_t feature) { (void) feature; return false; }
 /* (the fake kernel's get and set are the sysctls' helpers; the driver has its own) */
 #include <sys/board/input.h>                  /* (before printf is the test's: they name it in a format attribute) */
 #include <sys/board/net.h>
@@ -715,6 +717,18 @@ join_kinds_not_built(void)
 	assoc.key_length = 13;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 4, "WEP");
 	CHECK(strstr(log_text, "A JOIN WITH A KEY OF KIND 2 (13 bytes) IS REFUSED") != NULL, "and said: %s", log_text);
+
+	/* a personal network's passphrase join numbered as an enterprise one (Darwin 26/27: auth 0x1): tried as WPA2 with the key */
+	assoc.auth_upper = 0x1;
+	assoc.key_cipher = CIPHER_PASSPHRASE;
+	assoc.key_length = 12;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 5 && asked_join.security == DARWIN_STA_WPA2_PSK &&
+	    asked_join.passphrase_length == 12, "auth 0x1 with a passphrase: WPA2");
+	/* ... while an enterprise join without a key is refused as such */
+	assoc.key_length = 0;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 5, "auth 0x1 without a key");
+	CHECK(strstr(log_text, "A JOIN OF an enterprise network (802.1X) IS REFUSED (authentication 0x1)") != NULL, "and said: %s",
+	    log_text);
 }
 
 /*

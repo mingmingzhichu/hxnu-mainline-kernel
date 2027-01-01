@@ -231,11 +231,13 @@ struct join_asked {
 static const struct {
 	uint32_t bits;
 	const char *name, *why;
+	bool keyed_ok;          /* with a key (a passphrase or its PMK), tried as WPA2 instead: Darwin 26/27 numbers a
+	                         * personal network's passphrase join with auth 0x1 (iOS 16.7's enterprise bit) */
 } auth_unbuilt[] = {
-	{ 0x1000, "WPA3 Personal (SAE)", "the radio's firmware leaves SAE's exchange to the host, and the station has none" },
+	{ 0x1000, "WPA3 Personal (SAE)", "the radio's firmware leaves SAE's exchange to the host, and the station has none", false },
 	{ 0x0400, "WPA2 with a passphrase and SHA-256 (PSK-SHA256)", "the station's handshake is HMAC-SHA1's alone, and the "
-	  "protected management frames this kind comes with are not done" },
-	{ 0x1 | 0x4 | 0x80 | 0x800 | 0x4000 | 0x8000, "an enterprise network (802.1X)", "the station has no EAP" },
+	  "protected management frames this kind comes with are not done", false },
+	{ 0x1 | 0x4 | 0x80 | 0x800 | 0x4000 | 0x8000, "an enterprise network (802.1X)", "the station has no EAP", true },
 };
 
 /*
@@ -246,7 +248,7 @@ static const struct {
 static int
 auth_refused(uint32_t upper)
 {
-	if ((upper & AUTH_UPPER_PASSPHRASE) != 0 && !(upper & AUTH_WPA3_SAE)) {
+	if ((upper & AUTH_UPPER_PASSPHRASE) != 0) {
 		return -1;
 	}
 	for (unsigned i = 0; i < sizeof(auth_unbuilt) / sizeof(auth_unbuilt[0]); i++) {
@@ -899,12 +901,19 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	/*
 	 * Refused here, with the reason said, rather than handed to the station as WPA2 with a passphrase: it would scan, find
 	 * the network cannot be joined that way and give back only "failed", after leaving the network joined before.
+	 * A join with a key that came numbered as one the station does not take (auth 0x1 on a personal network's passphrase
+	 * join) is tried as WPA2 anyway: an enterprise join carries no key of its own.
 	 */
 	if ((refused = auth_refused(asked->auth_upper)) >= 0) {
-		darwin_say("apple80211: A JOIN OF %s IS REFUSED (authentication %#x): %s; the station joins WPA2 networks with a "
-		    "passphrase\n", auth_unbuilt[refused].name, asked->auth_upper, auth_unbuilt[refused].why);
-		error = EINVAL;
-		goto out;
+		const bool keyed = (asked->key_cipher == CIPHER_PASSPHRASE && asked->key_length >= 8 && asked->key_length <= 63) ||
+		    (asked->key_cipher == CIPHER_PMK && asked->key_length == sizeof(what->pmk));
+
+		if (!(auth_unbuilt[refused].keyed_ok && keyed)) {
+			darwin_say("apple80211: A JOIN OF %s IS REFUSED (authentication %#x): %s; the station joins WPA2 networks with a "
+			    "passphrase\n", auth_unbuilt[refused].name, asked->auth_upper, auth_unbuilt[refused].why);
+			error = EINVAL;
+			goto out;
+		}
 	}
 	if (asked->ssid_length == 0 || asked->ssid_length > sizeof(what->ssid)) {
 		error = EINVAL;
