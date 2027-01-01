@@ -262,8 +262,6 @@ MiniIOAcceleratorStart(IOService * provider)
 	}
 	renderer = onProcessor == 1 ? "processor" : onProcessor == 0 ? "GPU" : "GPU or processor";
 	gAcceleratorTakesProperties = hasMetal;
-	/* (also on a phone: a root packed before the plug-in's name changed keeps its /System/Library/Extensions entry
-	 * under the old name, and MetalPluginName has to name a bundle that is there) */
 	PE_parse_boot_arg_str("gpu_plugin", gPluginName, sizeof(gPluginName));
 	PE_parse_boot_arg_str("gpu_class", gPluginClass, sizeof(gPluginClass));
 #if DARWIN_GSI
