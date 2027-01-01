@@ -25,13 +25,16 @@ jobs:
 
       - name: Tools
         run: |
+          set +e
           bash tools/setup-macos.sh --install
           brew install lld
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          ls "$(brew --prefix llvm)/bin" | grep -E 'ld|lld' || true
-          ls "$(brew --prefix lld)/bin" || true
-          PATH="$(brew --prefix lld)/bin:$(brew --prefix llvm)/bin:$PATH" bash tools/setup-macos.sh --check || true
+          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+          brew list --versions gawk llvm lld xz python@3.12
+          ls "$(brew --prefix llvm)/bin" | grep -E '^(ld|lld)' || true
+          ls "$(brew --prefix lld)/bin" 2>/dev/null || true
+          PATH="$(brew --prefix lld)/bin:$(brew --prefix llvm)/bin:$(brew --prefix python@3.12)/libexec/bin:$PATH" bash tools/setup-macos.sh --check || true
 
       - name: Board check
         run: |
