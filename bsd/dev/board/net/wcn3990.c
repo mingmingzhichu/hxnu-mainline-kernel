@@ -74,6 +74,7 @@
 #include "wcn3990_display_power.h"
 #include <sys/board/net.h>
 #include <sys/board/sta.h>
+#include <sys/board/storage.h>
 #define DARWIN_QMI_NO_KERNEL_CONNECT
 #include <sys/board/qmi.h>
 #include <sys/board/qrtr.h>
@@ -2876,7 +2877,8 @@ qrtr_fresh(void)
 }
 
 static struct darwin_qrtr_port *
-qrtr_open(darwin_qrtr_receive_t receive, darwin_qrtr_server_t server, void *context)
+qrtr_open(const struct darwin_qrtr_ops *transport __unused, darwin_qrtr_receive_t receive,
+    darwin_qrtr_server_t server, void *context)
 {
 	struct darwin_qrtr_port *port = NULL;
 
@@ -3663,7 +3665,7 @@ static bool
 rmtfs_start(void)
 {
 	if (rmtfs_port == NULL) {
-		rmtfs_port = qrtr_open(rmtfs_receive, NULL, NULL);
+		rmtfs_port = qrtr_open(NULL, rmtfs_receive, NULL, NULL);
 	}
 	if (rmtfs_port == NULL) {
 		return false;
@@ -3672,7 +3674,7 @@ rmtfs_start(void)
 	our_servers[0].instance = RMTFS_VERSION | RMTFS_INSTANCE << 8;
 	our_servers[0].port = rmtfs_port != NULL ? rmtfs_port->number : 0;
 	if (tftp_port == NULL) {
-		tftp_port = qrtr_open(tftp_receive, NULL, NULL);
+		tftp_port = qrtr_open(NULL, tftp_receive, NULL, NULL);
 	}
 	if (tftp_port != NULL) {
 		our_servers[1].service = 4096;          /* TQFTP (below) */
@@ -3680,14 +3682,14 @@ rmtfs_start(void)
 		our_servers[1].port = tftp_port->number;
 	}
 	if (servreg_port == NULL) {
-		servreg_port = qrtr_open(servreg_receive, NULL, NULL);
+		servreg_port = qrtr_open(NULL, servreg_receive, NULL, NULL);
 	}
 	if (servreg_port != NULL) {
 		our_servers[2].service = 64;            /* the service registry's locator (below) */
 		our_servers[2].instance = 257;
 		our_servers[2].port = servreg_port->number;
 	}
-	wcn3990_pdr_port = qrtr_open(wcn3990_pdr_receive, wcn3990_pdr_server, NULL);
+	wcn3990_pdr_port = qrtr_open(NULL, wcn3990_pdr_receive, wcn3990_pdr_server, NULL);
 	if (wcn3990_pdr_port == NULL || qrtr_lookup(wcn3990_pdr_port, WCN3990_SERVREG_NOTIF, 1, 180) != 0) {
 		printf("pdmap: cannot subscribe to the modem's notifier (instance 180)\n");
 	}
@@ -4310,7 +4312,7 @@ tftp_open_transfer(uint32_t node, uint32_t port, const char *name, bool writing,
 	if (slot == NULL) {
 		return NULL;
 	}
-	slot->port = qrtr_open(tftp_transfer_receive, NULL, slot);
+	slot->port = qrtr_open(NULL, tftp_transfer_receive, NULL, slot);
 	if (slot->port == NULL) {
 		return NULL;
 	}

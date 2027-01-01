@@ -390,12 +390,12 @@ wcn3990_send(struct darwin_qrtr_port *port, uint32_t node, uint32_t to, const vo
 }
 
 static struct darwin_qrtr_port *
-wcn3990_open(darwin_qrtr_receive_t receive, darwin_qrtr_server_t server, void *context)
+wcn3990_open(const struct darwin_qrtr_ops *transport, darwin_qrtr_receive_t receive, darwin_qrtr_server_t server, void *context)
 {
 	if (wcn3990_qmi_receive == NULL) {
 		wcn3990_qmi_receive = receive;
 	}
-	return qrtr_ops.open(wcn3990_receive, server, context);
+	return qrtr_ops.open(transport, wcn3990_receive, server, context);
 }
 
 static const struct darwin_qrtr_ops wcn3990_qrtr_ops = {
