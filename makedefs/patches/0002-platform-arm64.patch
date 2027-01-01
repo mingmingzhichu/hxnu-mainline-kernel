@@ -1141,7 +1141,8 @@ diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
 +			__builtin_arm_wfe();
 +		}
 +#else
- 		__builtin_arm_wfe();
+-		__builtin_arm_wfe();
++		/* (hotdogb: no WFE under the vendor's EL2 hypervisor: spin on the counter instead; old delay-spin.py) */
 +#endif
  		now = mach_absolute_time();
  	} while (now < deadline);

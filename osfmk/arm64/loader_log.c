@@ -179,6 +179,36 @@ loader_keep_char(char c)
 	loader_keep_line_len = 0;
 }
 
+/*
+ * The loader core reads loader_log, loader_log_len and the ring's position straight from RAM
+ * with its caches off; the kernel writes them through its cache. Without writing each character
+ * back, and the length after each line, a live look ("oem log" while the kernel runs) saw old
+ * lengths and pieces of lines, and a hung kernel's last lines stayed in the caches and were lost.
+ */
+static void
+loader_log_clean(const void *at)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+	__asm__ volatile ("dc cvac, %0" : : "r" (at) : "memory");
+#else
+	(void)at;       /* (the host tests: no cache to write back) */
+#endif
+}
+
+static void
+loader_log_sync(void)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+	__asm__ volatile ("dsb sy" ::: "memory");
+#endif
+	loader_log_clean(&loader_log_len);
+	loader_log_clean(&loader_log_ring_at);
+	loader_log_clean(&loader_log_wrapped);
+#if defined(__arm64__) || defined(__aarch64__)
+	__asm__ volatile ("dsb sy" ::: "memory");
+#endif
+}
+
 void
 loader_log_putc(char c)
 {
@@ -192,6 +222,9 @@ loader_log_putc(char c)
 	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
 	locked = loader_log_lock_take();
 	loader_log_put_locked(c);
+	if (c == '\n') {
+		loader_log_sync();
+	}
 	if (locked) {
 		os_atomic_store(&loader_log_lock, 0, release);
 	}
@@ -216,6 +249,7 @@ loader_log_line(const char *line)
 			loader_log_put_locked(*line);
 		}
 	}
+	loader_log_sync();
 	if (locked) {
 		os_atomic_store(&loader_log_lock, 0, release);
 	}
@@ -225,14 +259,18 @@ loader_log_line(const char *line)
 static void
 loader_log_put_locked(char c)
 {
+	uintptr_t at = 0;
+
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
 	if (loader_log_linear || loader_log_len < LOADER_LOG_HEAD) {
 		if (loader_log_len < LOADER_LOG_SIZE) {
+			at = (uintptr_t)&loader_log[loader_log_len];
 			loader_log[loader_log_len++] = c;
 		}
 	} else {
+		at = (uintptr_t)&loader_log[LOADER_LOG_HEAD + loader_log_ring_at];
 		loader_log[LOADER_LOG_HEAD + loader_log_ring_at] = c;
 		if (++loader_log_ring_at == LOADER_LOG_RING) {
 			loader_log_ring_at = 0;
@@ -241,6 +279,10 @@ loader_log_put_locked(char c)
 		if (!loader_log_wrapped) {
 			loader_log_len = LOADER_LOG_HEAD + loader_log_ring_at;
 		}
+	}
+	if (at != 0) {
+		/* (the loader reads the log from RAM with its caches off) */
+		loader_log_clean((const void *)at);
 	}
 }
 

@@ -15,7 +15,7 @@ soc_from_voltage(uint32_t mv)
 	return 100;
 }
 
-/* Read-only status query.  No TakeAction call and no charger-limit writes are made here. */
+/* Status query through the firmware's charger protocols (the calls follow SM8150's ABI: no self argument). */
 static void
 charger_poll(void)
 {
@@ -35,13 +35,13 @@ charger_poll(void)
 	charger_shared.sequence++;
 	__asm__ volatile ("dmb ish" ::: "memory");
 	if (CHARGER_EX != NULL) {
-		presence_status = CHARGER_EX->get_battery_presence(CHARGER_EX, &present);
+		presence_status = CHARGER_EX->get_battery_presence(&present);
 		s = presence_status;
 		if (!EFI_ERROR(s) && present) flags |= LOADER_BATTERY_PRESENT;
-		charger_status = CHARGER_EX->get_charger_presence(CHARGER_EX, &plugged);
+		charger_status = CHARGER_EX->get_charger_presence(&plugged);
 		s = charger_status;
 		if (!EFI_ERROR(s) && plugged) flags |= LOADER_BATTERY_CHARGER_PRESENT;
-		voltage_status = CHARGER_EX->get_battery_voltage(CHARGER_EX, &voltage);
+		voltage_status = CHARGER_EX->get_battery_voltage(&voltage);
 		s = voltage_status;
 		if (!EFI_ERROR(s) && voltage >= 2500 && voltage <= 5000) {
 			have_voltage = 1;
@@ -50,10 +50,27 @@ charger_poll(void)
 		}
 	}
 	if (QCOM_CHARGER != NULL) {
-		gauge_status = QCOM_CHARGER->get_charging_action(QCOM_CHARGER, &action, &status, 0);
+		gauge_status = QCOM_CHARGER->get_charging_action(&action, &status, 1);
 		s = gauge_status;
 		if (!EFI_ERROR(s)) {
 			charger_shared.charger_action = action;
+			/*
+			 * Get then Take, as QcomChargerApp: Take is the charging state machine, so
+			 * while a charger is attached the firmware actually starts and keeps the charge
+			 * (current/voltage limits and JEITA stay its own, applied inside Take).  With no
+			 * charger the actions are waits and shutdown orders, not for a running kernel.
+			 */
+			if (plugged) {
+				efi_status take_status = QCOM_CHARGER->take_action(action, &status);
+
+				if (EFI_ERROR(take_status)) {
+					charger_shared.failures++;
+					if (charger_shared.failures < 8) {
+						print("battery: take action=%x status=%x\n", (uint64_t)action,
+						    (uint64_t)take_status);
+					}
+				}
+			}
 			if (status.battery_voltage_mv >= 2500 && status.battery_voltage_mv <= 5000) {
 				charger_shared.voltage_mv = status.battery_voltage_mv;
 				have_voltage = 1;

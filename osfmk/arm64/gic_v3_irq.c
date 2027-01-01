@@ -77,6 +77,13 @@
 #define GIC_SGI_SIGNAL          0           /* cpu_signal(): another processor wants this one's attention */
 #define GIC_SGI_STOP            1           /* psci_smp_stop_here(): the system is going back to the boot loader */
 #define GIC_INTID_VTIMER        27          /* EL1 virtual timer PPI */
+/*
+ * hotdogb (SM8150) numbers its PPIs as its device tree does: the virtual timer is PPI 3 (INTID 19,
+ * the third entry of <1 3 0xf08> in the stock DT), not the architected INTID 27. Enable and dispatch
+ * both -- whichever line the firmware raises is one the kernel owns (the old line's vtimer-intid
+ * patch, 27 plus 19; neither can be made to guess on every build).
+ */
+#define GIC_INTID_VTIMER_BOARD  19
 #define GIC_INTID_SPI_MIN       32
 #define GIC_INTID_SPURIOUS_MIN  1020
 #define GIC_INTID_SPURIOUS_MOST 1023        /* 1020 to 1023 are no interrupt; above them there are others */
@@ -339,7 +346,7 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		}
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
-		if (intid == GIC_INTID_VTIMER) {
+		if (intid == GIC_INTID_VTIMER || intid == GIC_INTID_VTIMER_BOARD) {
 			/* same sequence as the FIQ path in sleh_fiq() */
 			getCpuDatap()->cpu_decrementer = -1; /* Large */
 			rtclock_intr(TRUE);
@@ -451,6 +458,7 @@ gic_v3_irq_sleep_enter(void)
 
 	if (gicr != 0) {
 		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER_BOARD)) = GIC_PRIORITY_SLEEP_TIMER;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", GIC_PRIORITY_SLEEP_MASK);
@@ -464,6 +472,7 @@ gic_v3_irq_sleep_exit(void)
 
 	if (gicr != 0) {
 		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER_BOARD)) = GIC_PRIORITY_DEFAULT;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
@@ -503,7 +512,7 @@ gic_v3_irq_cpu_init(void)
 {
 	int cpu = cpu_number();
 	vm_offset_t gicr;
-	uint32_t mine = 1u << GIC_INTID_VTIMER;
+	uint32_t mine = (1u << GIC_INTID_VTIMER) | (1u << GIC_INTID_VTIMER_BOARD);
 
 	/*
 	 * (the device tree's node is read once, by the boot processor; the rest is done every time a
@@ -601,6 +610,7 @@ gic_v3_irq_cpu_init(void)
 	gic_write32(gicr + GICR_IGROUPR0, gic_read32(gicr + GICR_IGROUPR0) | mine);
 	gic_write32(gicr + GICR_IGRPMODR0, gic_read32(gicr + GICR_IGRPMODR0) & ~mine);
 	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER_BOARD)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicr + GICR_ISENABLER0, mine);
 
 	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
@@ -626,8 +636,8 @@ gic_v3_irq_cpu_init(void)
 	gic_cpu_up[cpu] = true;
 
 	ml_install_interrupt_handler(NULL, 0, NULL, gic_irq_handler, NULL);
-	kprintf("gic: v3, distributor %p, cpu %d's redistributor %p, virtual timer on PPI %d\n",
-	    (void *)gicd_base, cpu, (void *)gicr, GIC_INTID_VTIMER);
+	kprintf("gic: v3, distributor %p, cpu %d's redistributor %p, virtual timer on PPI %d or %d\n",
+	    (void *)gicd_base, cpu, (void *)gicr, GIC_INTID_VTIMER, GIC_INTID_VTIMER_BOARD);
 }
 
 #endif /* GENERIC_GIC_V3_IRQ */

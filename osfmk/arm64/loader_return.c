@@ -96,7 +96,14 @@ struct loader_live loader_live = {
 uint64_t
 loader_beat(void)
 {
-	return ++loader_live.heartbeat;
+	uint64_t beat = ++loader_live.heartbeat;
+
+	/*
+	 * (the loader watches from another core with its caches off: write the line back, or
+	 * it keeps reading the old count and takes a live kernel for a hung one)
+	 */
+	__asm__ volatile ("dc cvac, %0\n\tdsb sy" : : "r" ((uintptr_t)&loader_live.heartbeat) : "memory");
+	return beat;
 }
 
 bool
@@ -160,7 +167,12 @@ loader_jump(uint64_t reason, uint64_t code)
 	 * firmware switch this one off. It must go as the other cores do (psci_smp_cpu_off()), with
 	 * nothing pending: after a panic the "stop" signal and the timer are.
 	 */
-	if (PE_parse_boot_argn("bootcpu", &own_core, sizeof(own_core))) {
+	/*
+	 * Not for a checkpoint: one can fire before BootArgs is set, and PE_parse_boot_argn()
+	 * reads BootArgs -- a null dereference at the one moment the loader waits to be handed
+	 * the core back. A checkpoint leaves the core to the loader anyway.
+	 */
+	if (reason != 2 && PE_parse_boot_argn("bootcpu", &own_core, sizeof(own_core))) {
 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_IMASKED);
 		gic_v3_irq_cpu_shutdown();
 	}

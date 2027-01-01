@@ -137,34 +137,36 @@ typedef struct efi_gop {
 } efi_gop;
 
 /*
- * Qualcomm's open ChargerEx protocol.  The protocol is implemented by the
- * stock ChargerExDxe of a phone's UEFI image (it was found in one) and is safe to use for
- * read-only charger/battery queries while boot services remain resident.
+ * Qualcomm's open ChargerEx protocol (EFIChargerEx.h, revision 0x10003, the
+ * interface ChargerExDxe publishes).  Its queries take only their output
+ * pointers -- there is no protocol self argument.
  */
 typedef struct efi_charger_ex {
 	uint64_t revision;
-	efi_status (EFIAPI *get_charger_presence)(struct efi_charger_ex *self, uint8_t *present);
-	efi_status (EFIAPI *get_battery_presence)(struct efi_charger_ex *self, uint8_t *present);
-	efi_status (EFIAPI *get_battery_voltage)(struct efi_charger_ex *self, uint32_t *millivolts);
-	efi_status (EFIAPI *is_offmode_charging)(struct efi_charger_ex *self, uint8_t *offmode);
-	efi_status (EFIAPI *is_power_ok)(struct efi_charger_ex *self, uint32_t type, void *info);
+	efi_status (EFIAPI *get_charger_presence)(uint8_t *present);
+	efi_status (EFIAPI *get_battery_presence)(uint8_t *present);
+	efi_status (EFIAPI *get_battery_voltage)(uint32_t *millivolts);
+	efi_status (EFIAPI *is_offmode_charging)(uint8_t *offmode);
+	efi_status (EFIAPI *is_power_ok)(uint32_t type, void *info);
 } efi_charger_ex;
 
 /*
- * The first public entries of Xiaomi's Qualcomm charger protocol.  Its GUID,
- * revision and function layout are taken from the QcomChargerDxeLA.efi and
- * QcomChargerApp.efi shipped in this repository.  get_charging_action is used
- * only as a status read: the loader never calls take_action and therefore does
- * not change current/voltage limits or bypass the firmware's JEITA checks.
+ * Qualcomm's charger protocol as QcomChargerDxeLA publishes it on SM8150
+ * (GUID, revision 0x10009 and slot offsets read from that driver's interface
+ * table): initialize takes the enable flag alone, GetChargingAction is at
+ * +0x48 and is called as GetChargingAction(action, status, display), the call
+ * QcomChargerApp makes.  TakeAction at +0x50 is the other half of that pair:
+ * the charging state machine lives there (QcomChargerApp calls Get then
+ * Take(action, info)); Get alone only reads.  The loader calls Take while a
+ * charger is attached, so the firmware starts and keeps the charge going --
+ * current/voltage limits and JEITA stay the firmware's, applied inside Take.
  */
 typedef struct efi_qcom_charger {
 	uint64_t revision;
-	efi_status (EFIAPI *initialize)(struct efi_qcom_charger *self, uint8_t enable);
-	void *reserved_10;
-	void *reserved_18;
-	efi_status (EFIAPI *get_charging_action)(struct efi_qcom_charger *self, uint32_t *action, void *battery_status,
-	    uint8_t display);
-	efi_status (EFIAPI *take_action)(struct efi_qcom_charger *self, uint32_t action, const void *battery_status);
+	efi_status (EFIAPI *initialize)(uint8_t enable);
+	void *reserved_10[7];
+	efi_status (EFIAPI *get_charging_action)(uint32_t *action, void *battery_status, uint8_t display);
+	efi_status (EFIAPI *take_action)(uint32_t action, void *battery_status);
 } efi_qcom_charger;
 
 /* Block I/O + Partition Info (used to persist the log on the phone) */

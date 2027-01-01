@@ -7,6 +7,7 @@
 #include <kern/clock.h>
 #include <kern/startup.h>
 #include <kern/thread_call.h>
+#include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/cpu.h>
 #include <sys/board/gpu.h>
@@ -108,12 +109,35 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	thread_call_enter_delayed(hv_wdt_call, deadline);
 }
 
+/*
+ * The delayed thread call that re-arms hv_wdt_pet does not fire a second time on this kernel
+ * (the first call, above, raises the heartbeat once); a watching loader then takes the live
+ * kernel for a hung one 50 s after the hand-off and stops watching, and the hypervisor's
+ * watchdog goes unfed. A kernel thread waiting the same 10 s keeps both going; should the
+ * thread call fire too, each only adds a beat.
+ */
+static void
+hv_wdt_pet_thread(void *parameter, wait_result_t result)
+{
+	(void)parameter;
+	(void)result;
+	for (;;) {
+		delay_for_interval(HV_WDT_PET_SECONDS, NSEC_PER_SEC);
+		hv_wdt_pet(NULL, NULL);
+	}
+}
+
 __startup_func
 static void
 hv_wdt_pet_init(void)
 {
+	thread_t thread;
+
 	PE_parse_boot_argn("hv_wdt_pet", &hv_wdt_enabled, sizeof(hv_wdt_enabled));
 	hv_wdt_call = thread_call_allocate(hv_wdt_pet, NULL);
 	hv_wdt_pet(NULL, NULL);
+	if (kernel_thread_start(hv_wdt_pet_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
 }
 STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hv_wdt_pet_init);

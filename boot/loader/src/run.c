@@ -947,6 +947,39 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (kernel_mpidr != this_mpidr) {
 		print("the kernel will run on core %x (this is core %x)\n", kernel_mpidr, this_mpidr);
 	}
+	/*
+	 * Which exception level this is, and whether physical interrupts are routed away from
+	 * the kernel's own. HCR_EL2's AMO, IMO and FMO (bits 5:3) send them to EL2; a non-secure
+	 * EL1 that has them set never receives one (its ICC_* accesses read the virtual interface
+	 * while the physical frame still latches what the devices raise). Cleared here, if EL2 is
+	 * this loader's own (the old line's loader-hv patch; on SM8150 the loader runs at EL2
+	 * under the vendor's hypervisor, which is why the kernel's timer never came in).
+	 */
+	{
+		uint64_t el = READ_SYSREG(CurrentEL) >> 2;
+
+		print("hv: CurrentEL %d\n", el);
+		print("hv: PFR0 %x (EL2/EL1/EL0 implemented, GIC field)\n", READ_SYSREG(ID_AA64PFR0_EL1));
+		print("hv: CNTVCT %x CNTV_CTL %x\n", READ_SYSREG(CNTVCT_EL0), READ_SYSREG(CNTV_CTL_EL0));
+		if (el == 2) {
+			uint64_t pct = READ_SYSREG(CNTPCT_EL0), vct = READ_SYSREG(CNTVCT_EL0);
+			uint64_t ctl = READ_SYSREG(CNTP_CTL_EL0);
+			uint64_t hcr = READ_SYSREG(HCR_EL2);
+			uint64_t ich = READ_SYSREG(ICH_HCR_EL2);
+
+			print("hv: CNTPCT %x CNTP_CTL %x (ISTATUS %d, IMASK %d, ENABLE %d)\n", pct, ctl,
+			    (uint64_t)((ctl >> 2) & 1), (uint64_t)((ctl >> 1) & 1), (uint64_t)(ctl & 1));
+			print("hv: CNTVOFF delta %x counts (%s)\n", pct - vct,
+			    pct == vct ? "none: no hypervisor offsets the virtual counter" :
+			    "a hypervisor offsets the virtual counter");
+			print("hv: HCR_EL2 %x ICH_HCR_EL2 %x\n", hcr, ich);
+			hcr &= ~(uint64_t)0x38;                 /* AMO, IMO, FMO */
+			__asm__ volatile ("msr hcr_el2, %0" :: "r" (hcr) : "memory");
+			__asm__ volatile ("msr ich_hcr_el2, %0" :: "r" ((uint64_t)0) : "memory");
+			__asm__ volatile ("isb");
+			print("hv: HCR_EL2 now %x\n", READ_SYSREG(HCR_EL2));
+		}
+	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
 	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
