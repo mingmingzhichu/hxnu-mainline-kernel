@@ -109,9 +109,6 @@ jobs:
     timeout-minutes: 120
     env:
       XNUDEPS: ${{ github.workspace }}/xnu-deps
-      # the engine's host build is clang's (xnu-clang for the phone, Apple clang on a Mac); using the runner's
-      # default g++ 13 trips on clang-only syntax (STDC FP_CONTRACT pragmas, __builtin_bitreverse32, enum ?:)
-      CXX: clang++
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v5
@@ -128,7 +125,9 @@ jobs:
         run: |
           cd gpu
           bash tools/mk-mesa-host.sh
-          make sweep MESA=1 -j"$(nproc)"
+          # the engine's host build is clang's (xnu-clang for the phone, Apple clang on a Mac); the runner's default
+          # g++ 13 trips on clang-only syntax (STDC FP_CONTRACT pragmas, __builtin_bitreverse32, enum ?:)
+          CXX=clang++ make sweep MESA=1 -j"$(nproc)"
           mkdir -p "$RUNNER_TEMP/seed-input" "$RUNNER_TEMP/seed-out"
           tar xJf "$GITHUB_WORKSPACE/devices-pkg/hotdogb/seed/seed-input.tar.xz" -C "$RUNNER_TEMP/seed-input"
           python3 tools/metal-precompile.py \
