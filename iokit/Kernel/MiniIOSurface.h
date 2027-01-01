@@ -284,6 +284,8 @@ void            MiniIOSurfaceDrop(MiniIOSurface * surface);
 unsigned        MiniIOSurfaceSetScanout(uint32_t width, uint32_t height);
 /* where the display controller fetches SURFACE's first pixel from, or 0 when it cannot (not such a surface) */
 uint64_t        MiniIOSurfaceScanoutAddress(MiniIOSurface * surface);
+/* writes the processor's dirty lines of SURFACE's pixels back before the display controller fetches them */
+void            MiniIOSurfaceFlushPixels(MiniIOSurface * surface);
 /* A Mach send right for the surface in the task (what IOSurfaceCreateMachPort gives); 0 on failure. */
 mach_port_name_t MiniIOSurfaceMakeSendRight(task_t task, MiniIOSurface * surface);
 

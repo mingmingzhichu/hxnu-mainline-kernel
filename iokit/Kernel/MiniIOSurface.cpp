@@ -619,6 +619,19 @@ MiniIOSurfaceScanoutAddress(MiniIOSurface * surface)
 	return surface != NULL && surface->scanoutPhys != 0 ? surface->scanoutPhys + PAGE_SIZE + surface->info.offset : 0;
 }
 
+/*
+ * Writes back the processor's dirty lines of SURFACE's pixels before the display controller fetches them: a scanout
+ * piece of the low memory is mapped cached (MiniIOLowMemory, kIOMapCopybackCache), and what the window server writes
+ * through its own mapping of it sits in the caches until cleaned.
+ */
+void
+MiniIOSurfaceFlushPixels(MiniIOSurface * surface)
+{
+	if (surface != NULL && surface->scanoutPhys != 0 && surface->kbase != NULL) {
+		surfaceMemoryWriteBack(surface->kbase, (vm_size_t) PAGE_SIZE + surface->info.allocSize);
+	}
+}
+
 /* How many surfaces were made and freed since this was last asked, and the microseconds each took on average. */
 void
 MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t * freed, uint64_t * freeing, uint32_t * again)

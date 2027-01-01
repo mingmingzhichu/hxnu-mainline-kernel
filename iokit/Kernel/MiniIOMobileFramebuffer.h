@@ -277,6 +277,7 @@ public:
 	MiniIOSurface * fFrontSurface;
 	MiniIOSurface * fPendingSurface;
 	uint32_t        fPipeSaved[13];
+	uint32_t        fPipe2Saved[13];        /* (the second scanout pipe's: the panel's other half, its own mixer and DSC encoder) */
 	bool            fPipeScaled, fScanoutOK;
 #if DARWIN_GSI
 	uint32_t        fUmPendingSeq;          /* the launcher's number for the frame flushed last (gsi_display_frame()) */

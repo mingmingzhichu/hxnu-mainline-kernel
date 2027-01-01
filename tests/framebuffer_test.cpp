@@ -168,6 +168,10 @@ IOMemoryDescriptor * MiniIOLowMemory(vm_size_t, IOOptionBits, uint64_t *, void *
 static bool scanout_there;
 unsigned MiniIOSurfaceSetScanout(uint32_t, uint32_t) { return scanout_there ? 3 : 0; }
 uint64_t MiniIOSurfaceScanoutAddress(MiniIOSurface * s) { return s->scanoutPhys; }
+void MiniIOSurfaceFlushPixels(MiniIOSurface * s) { (void) s; }
+/* the panel's refresh (bsd/dev/board/video/backlight.c) and the word BoardGPU.cpp rings when a surface is drawn */
+uint32_t darwin_panel_hz(void) { return 60; }
+extern "C" uint32_t darwin_surface_drawn = 0;
 
 /* ---- the panel and what else stands around the driver ---- */
 
@@ -1346,8 +1350,12 @@ refreshes_told(void)
 	for (size_t i = 1; i < told; i++) {
 		const uint64_t was = fake_messages[i - 1].args[0] | fake_messages[i - 1].args[1] << 32;
 		const uint64_t is = fake_messages[i].args[0] | fake_messages[i].args[1] << 32;
+		const uint64_t period = fake_messages[i].args[4] | (uint64_t) fake_messages[i].args[5] << 32;
+		const uint64_t before = fake_messages[i - 1].args[4] | (uint64_t) fake_messages[i - 1].args[5] << 32;
 
-		CHECK(is >= was + 16000000 && fake_messages[i].args[4] == fake_messages[i - 1].args[4] + 1, "%llu ns", (unsigned long long) (is - was));
+		CHECK(is >= was + 16000000, "%llu ns", (unsigned long long) (is - was));
+		/* (the third number is the period, the same each time: 60 Hz here, 16666666 ns) */
+		CHECK(period == before && period >= 16000000 && period <= 17000000, "period %llu ns", (unsigned long long) period);
 	}
 	usleep(50000);
 	CHECK(fake_messages.size() == told, "told after it was closed");

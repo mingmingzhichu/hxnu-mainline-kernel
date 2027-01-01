@@ -1204,6 +1204,16 @@ IOMobileFramebuffer::flipStart(void)
 		}
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe as the firmware left it: size %#x xy %#x stride %u, pixel extension %#x %#x "
 		    "%#x, scaler %#x\n", fPipeSaved[0], fPipeSaved[1], fPipeSaved[2], fPipeSaved[3], fPipeSaved[4], fPipeSaved[5], fPipeSaved[12]);
+		if (fPipe2Regs != NULL) {
+			for (unsigned i = 0; i < 13; i++) {
+				darwin_mmio_watch("the second scanout pipe (saved)", fPipe2Phys + at[i]);
+				fPipe2Saved[i] = fPipe2Regs[at[i] / 4];
+				darwin_mmio_watch(NULL, 0);
+			}
+			IOLog("MiniIOMobileFramebuffer: flipping: the second pipe as the firmware left it: size %#x xy %#x stride %u, pixel extension "
+			    "%#x %#x %#x, scaler %#x\n", fPipe2Saved[0], fPipe2Saved[1], fPipe2Saved[2], fPipe2Saved[3], fPipe2Saved[4], fPipe2Saved[5],
+			    fPipe2Saved[12]);
+		}
 	}
 	fScanoutOK = scanSlots != 0;
 	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through the pipe at %#x (its flush bit "
@@ -1360,6 +1370,9 @@ IOMobileFramebuffer::pipeWrite(uint32_t offset, uint32_t value, const char * nam
 	darwin_mmio_watch(name, fPipePhys + offset);
 	fPipeRegs[offset / 4] = value;
 	darwin_mmio_watch(NULL, 0);
+	if (fPipe2Regs != NULL) {
+		fPipe2Regs[offset / 4] = value;         /* (both pipes show a half of the same scaled frame) */
+	}
 }
 
 /*
@@ -1373,7 +1386,12 @@ void
 IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 {
 	const uint32_t w = s->info.width, h = s->info.height, stride = s->info.bytesPerRow;
-	const uint32_t stepX = (uint32_t) (((uint64_t) 1 << 21) * w / fPanelWidth), stepY = (uint32_t) (((uint64_t) 1 << 21) * h / fPanelHeight);
+	/* (a 1080-wide DSC panel with a second pipe: each pipe shows one 540-wide half through its own mixer and DSC
+	 * encoder, so each scales half the surface's line to half the panel's: pipe 0 the left, pipe 2 the right (gpu34:
+	 * the second pipe kept the firmware's 540x2400 at stride 4320 over the 828-wide surface: the right half was garbage)) */
+	const uint32_t half = fPipe2Regs != NULL ? 1u : 0u;
+	const uint32_t srcW = half ? w / 2 : w, dstW = half ? fPanelWidth / 2 : fPanelWidth, xStep = half ? w / 2 : 0;
+	const uint32_t stepX = (uint32_t) (((uint64_t) 1 << 21) * srcW / dstW), stepY = (uint32_t) (((uint64_t) 1 << 21) * h / fPanelHeight);
 	/* enable, Y/RGB filter bilinear (3 << 16), blend (bit 31), not a DX format (bit 14), alpha on (bit 10) filtered bilinear (1 << 29) */
 	const uint32_t op = 1u | 3u << 16 | 1u << 31 | 1u << 14 | 1u << 10 | 1u << 29;
 
@@ -1388,16 +1406,21 @@ IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 	pipeWrite(QSEED_PHASE_STEP_UV_H, stepX, "qseed phase step uv h");
 	pipeWrite(QSEED_PHASE_STEP_UV_V, stepY, "qseed phase step uv v");
 	pipeWrite(QSEED_PRELOAD, 4u | 3u << 8 | 4u << 16 | 3u << 24, "qseed preload");
-	pipeWrite(QSEED_SRC_SIZE_Y_RGB_A, w | h << 16, "qseed source size");
-	pipeWrite(QSEED_SRC_SIZE_UV, w | h << 16, "qseed source size uv");
-	pipeWrite(QSEED_DST_SIZE, fPanelWidth | fPanelHeight << 16, "qseed destination size");
+	pipeWrite(QSEED_SRC_SIZE_Y_RGB_A, srcW | h << 16, "qseed source size");
+	pipeWrite(QSEED_SRC_SIZE_UV, srcW | h << 16, "qseed source size uv");
+	pipeWrite(QSEED_DST_SIZE, dstW | fPanelHeight << 16, "qseed destination size");
 	for (uint32_t c = 0; c < 3; c++) {
 		pipeWrite(SSPP_SW_PIX_EXT + 0x10 * c, 0, "pixel extension lr");
 		pipeWrite(SSPP_SW_PIX_EXT + 0x10 * c + 4, 0, "pixel extension tb");
-		pipeWrite(SSPP_SW_PIX_EXT + 0x10 * c + 8, h << 16 | w, "pixel extension request");
+		pipeWrite(SSPP_SW_PIX_EXT + 0x10 * c + 8, h << 16 | srcW, "pixel extension request");
 	}
-	pipeWrite(SSPP_SRC_SIZE, h << 16 | w, "source size");
+	pipeWrite(SSPP_SRC_SIZE, h << 16 | srcW, "source size");
 	pipeWrite(SSPP_SRC_XY, 0, "source xy");
+	if (half) {
+		darwin_mmio_watch("the second scanout pipe's SRC_XY", fPipe2Phys + SSPP_SRC_XY);
+		fPipe2Regs[SSPP_SRC_XY / 4] = xStep;    /* (its half begins at the middle of the surface's line) */
+		darwin_mmio_watch(NULL, 0);
+	}
 	pipeWrite(SSPP_SRC_YSTRIDE0, stride, "source stride");
 	pipeWrite(QSEED_OP_MODE, op, "qseed op mode");
 	fPipeScaled = true;
@@ -1406,7 +1429,7 @@ IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 	fScaledStride = stride;
 	if (fStatScanned == 0) {
 		IOLog("MiniIOMobileFramebuffer: scanout: the window server's %ux%u surfaces (stride %u) stretched to the panel by the pipe's "
-		    "scaler, phase steps %#x %#x\n", w, h, stride, stepX, stepY);
+		    "scaler (%s %ux%u each), phase steps %#x %#x\n", w, h, stride, half ? "two halves" : "one pipe", srcW, h, stepX, stepY);
 	}
 }
 
@@ -1414,16 +1437,27 @@ IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
 void
 IOMobileFramebuffer::pipeUnscaled(void)
 {
+	volatile uint32_t * pipes[2] = { fPipeRegs, fPipe2Regs };
+	uint32_t * saved[2] = { fPipeSaved, fPipe2Saved };
+
 	if (!fPipeScaled) {
 		return;
 	}
-	pipeWrite(SSPP_SRC_SIZE, fPipeSaved[0], "source size");
-	pipeWrite(SSPP_SRC_XY, fPipeSaved[1], "source xy");
-	pipeWrite(SSPP_SRC_YSTRIDE0, fPipeSaved[2], "source stride");
-	for (uint32_t i = 0; i < 9; i++) {
-		pipeWrite(SSPP_SW_PIX_EXT + 0x10 * (i / 3) + 4 * (i % 3), fPipeSaved[3 + i], "pixel extension");
+	for (unsigned p = 0; p < 2; p++) {
+		volatile uint32_t * r = pipes[p];
+		uint32_t * sv = saved[p];
+
+		if (r == NULL) {
+			continue;
+		}
+		r[SSPP_SRC_SIZE / 4] = sv[0];
+		r[SSPP_SRC_XY / 4] = sv[1];
+		r[SSPP_SRC_YSTRIDE0 / 4] = sv[2];
+		for (uint32_t i = 0; i < 9; i++) {
+			r[(SSPP_SW_PIX_EXT + 0x10 * (i / 3) + 4 * (i % 3)) / 4] = sv[3 + i];
+		}
+		r[QSEED_OP_MODE / 4] = sv[12];
 	}
-	pipeWrite(QSEED_OP_MODE, fPipeSaved[12], "qseed op mode");
 	fPipeScaled = false;
 }
 
@@ -1738,6 +1772,7 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 	fStatScanned++;
 	return;
 #endif
+	MiniIOSurfaceFlushPixels(held);
 	pipeScaled(held);
 	fFlushMask = 1u << fFlipBit | (fFlushExtra & planeFlush(~0u)) |
 	    (fPipe2Regs != NULL ? ((1u << fFlipBit2) | CTL_FLUSH_LM0 | (CTL_FLUSH_LM0 << 1) | CTL_FLUSH_MASK_CTL | CTL_FLUSH_DSC) : 0);
