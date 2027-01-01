@@ -68,3 +68,78 @@ jobs:
           name: hotdogb-kernel
           path: build/artifacts/*
           if-no-files-found: error
+
+      # The Metal driver's plug-in (gpu/build.sh): the engine's arm64e code over Mesa's AIR->NIR->ir3 compiler,
+      # cross-built for the phone with the kernel's xnu-clang (made by Build kernel) and Mesa's iOS archives
+      # (gpu/tools/mk-mesa.sh). Its cache key is the sources' hash (gpu/Makefile: CACHE_BUILD), the same one the
+      # metal-seed job below gives the host sweep, so a seed of that job is found by this plug-in.
+      - name: Build the GPU plug-in (Gpu)
+        run: |
+          brew install meson ninja bison flex ldid openssl@3
+          # brew's bison and flex are keg-only: macOS's own bison is too old for Mesa's NIR parser
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          export DARWIN_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export LDID="$(command -v ldid)"
+          export JOBS="$(sysctl -n hw.ncpu)"
+          which meson ninja bison flex llvm-ar ldid xz
+          bison --version | head -1
+          flex --version
+          echo "SDK: $DARWIN_SDK"
+          bash gpu/build.sh
+          file gpu/out/plugin/Gpu
+          ls -la gpu/out/plugin/Gpu
+
+      - name: Upload the GPU plug-in
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotdogb-gpu
+          path: gpu/out/plugin/Gpu
+          if-no-files-found: error
+
+  # The compiled-stage cache seed (gpu/compiler/compiler.cpp: kCacheBuild, stageCacheName): the same compiler built
+  # for the host compiles the static default variants of the system's Metal libraries
+  # (devices-pkg/hotdogb/seed/seed-input.tar.xz), with the same key the phone's Gpu of this commit gets from the
+  # sources (gpu/Makefile: CACHE_BUILD), and the resulting stages go into the small image's
+  # /darwin/share/gpu-cache (userland/darwin/userland/root26-darwin.sh). The phone takes a stage only when its name
+  # is one this build of the compiler computes, so a seed compiled here is taken by the engine of this same commit.
+  # Ubuntu: the macOS runner's minutes are 10x and it has no Linux Mesa host build set up.
+  metal-seed:
+    name: Metal stage-cache seed (host sweep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      XNUDEPS: ${{ github.workspace }}/xnu-deps
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install host Mesa build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build meson bison flex python3-venv python3-pip libdrm-dev zlib1g-dev libzstd-dev xz-utils
+          meson --version; ninja --version
+
+      - name: Build host Mesa and sweep, compile the seed
+        run: |
+          cd gpu
+          bash tools/mk-mesa-host.sh
+          make sweep MESA=1 -j"$(nproc)"
+          mkdir -p "$RUNNER_TEMP/seed-input" "$RUNNER_TEMP/seed-out"
+          tar xJf "$GITHUB_WORKSPACE/devices-pkg/hotdogb/seed/seed-input.tar.xz" -C "$RUNNER_TEMP/seed-input"
+          python3 tools/metal-precompile.py \
+            --sweep out/host-mesa/sweep --input "$RUNNER_TEMP/seed-input" --output "$RUNNER_TEMP/seed-out" \
+            --log "$RUNNER_TEMP/metal-precompile.log"
+          cat "$RUNNER_TEMP/seed-out/seed-manifest.txt"
+
+      - name: Upload the stage-cache seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotdogb-metal-seed
+          path: |
+            ${{ runner.temp }}/seed-out/*.stage
+            ${{ runner.temp }}/seed-out/*.kernel
+            ${{ runner.temp }}/seed-out/seed-manifest.txt
+            ${{ runner.temp }}/metal-precompile.log
+          if-no-files-found: error
