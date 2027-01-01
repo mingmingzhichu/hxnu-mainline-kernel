@@ -20,6 +20,7 @@ tools/export.local
 /pexpert/boards/*/
 !/pexpert/boards/_template/
 !/pexpert/boards/qemu-virt/
+!/pexpert/boards/hotdogb/
 /devices/
 qemu-kernel.log
 

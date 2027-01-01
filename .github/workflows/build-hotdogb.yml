@@ -1,0 +1,55 @@
+name: build-hotdogb
+
+# Builds the kernel of the new HackiOS tree for the hotdogb device package (pexpert/boards/hotdogb).
+# macOS runner: Xcode's clang + iPhoneOS SDK + cctools ld64, as doc/building/building.md says.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "pexpert/boards/hotdogb/**"
+      - ".github/workflows/build-hotdogb.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Tools
+        run: |
+          bash tools/setup-macos.sh --install
+          bash tools/setup-macos.sh --check
+
+      - name: Board check
+        run: |
+          python3 tools/boards.py check
+          python3 tools/boards.py doctor hotdogb || true
+
+      - name: Build kernel
+        run: makedefs/build.sh
+
+      - name: Build loader
+        run: boot/loader/build.sh
+        continue-on-error: true
+
+      - name: Show kernel
+        run: |
+          ls -la "$GITHUB_WORKSPACE/../xnu-12377-darwin/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotdogb-kernel
+          path: |
+            ${{ github.workspace }}/../xnu-12377-darwin/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
+            boot/loader/loader.efi
+            boot/loader/platforms.h
+          if-no-files-found: error
