@@ -225,6 +225,7 @@ struct join_asked {
  * SAE's with the longer keys 0x10000 and 0x20000.
  */
 #define AUTH_UPPER_PASSPHRASE   (0x2u | 0x8u)
+#define AUTH_WPA3_SAE           0x1000u
 
 static const struct {
 	uint32_t bits;
@@ -244,10 +245,17 @@ static const struct {
 static int
 auth_refused(uint32_t upper)
 {
-	if ((upper & AUTH_UPPER_PASSPHRASE) != 0) {
+	if ((upper & AUTH_UPPER_PASSPHRASE) != 0 && !(upper & AUTH_WPA3_SAE)) {
 		return -1;
 	}
 	for (unsigned i = 0; i < sizeof(auth_unbuilt) / sizeof(auth_unbuilt[0]); i++) {
+		if (i == 0 && darwin_board_has(DARWIN_HAS_WIFI_WCN3990) && upper == AUTH_WPA3_SAE) {
+			continue;               /* WPA3 SAE is built for the WCN3990 path */
+		}
+		if (i == 0 && darwin_board_has(DARWIN_HAS_WIFI_WCN3990) && (upper & AUTH_WPA3_SAE) &&
+		    (upper & ~(AUTH_WPA3_SAE | AUTH_UPPER_PASSPHRASE)) == 0) {
+			continue;               /* WPA2/WPA3 mixed as well */
+		}
 		if (upper & auth_unbuilt[i].bits) {
 			return (int)i;
 		}
@@ -488,6 +496,12 @@ get(struct apple80211req *request)
 	case 44: {                              /* the driver's and the hardware's name: the text alone, in 256 bytes */
 		static const char name[256] = "darwin: ath11k for the WCN6750";
 
+		if (darwin_board_has(DARWIN_HAS_WIFI_WCN3990)) {
+			char named[256];
+
+			strlcpy(named, "darwin: native WCN3990 (MPSS)", sizeof(named));
+			return give(request, named, sizeof(named));
+		}
 		return give(request, name, sizeof(name));
 	}
 	case 12: {
