@@ -55,17 +55,20 @@ def uefi_board(name):
     return name, found[name]
 
 
-def boot_image(kernel, dtb, header_version, page=PAGE):
+def boot_image(kernel, header_version, dtb=None, page=PAGE):
     """An Android boot image, version 0, 1 or 2, of a kernel, the device tree and the placeholder ramdisk.
 
-    Version 1 and below: the device tree rides after the gzip stream inside the kernel section (unused_data).
-    Version 2: the tree is its own section at DTB_OFFSET and its size is stated in the header (dtb_size) --
-    what an ABL reading only v2's declared tree takes (OnePlus 7T: a v2 header without dtb_size never leaves
-    fastboot). page is the boot image's page size, 2048 unless the board says otherwise."""
+    kernel is the gzip stream the UEFI runs from, with the device tree after it when the caller leaves dtb out
+    (the form image.py rewrites in place). With dtb given, version 2 states the tree as its own section
+    (dtb_size and dtb_addr in the header): what an ABL that reads only the declared tree takes, like the
+    OnePlus 7T's (a v2 header with dtb_size 0 never leaves fastboot there). page is the image's page size,
+    2048 unless the board's uefi { page-size } says otherwise."""
     if header_version not in (0, 1, 2):
         raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1 and 2 are made here')
-    separate_tree = dtb if header_version >= 2 else b''
-    kernel_part = kernel if header_version >= 2 else kernel + dtb
+    separate = dtb is not None and dtb != b'' and header_version >= 2
+    kernel_part = kernel if header_version >= 2 else kernel
+    if not separate and dtb is not None and header_version < 2:
+        kernel_part = kernel + dtb
     sha = hashlib.sha1()
     for part in (kernel_part, RAMDISK, b''):              # kernel, ramdisk, second stage
         sha.update(part)
@@ -73,7 +76,7 @@ def boot_image(kernel, dtb, header_version, page=PAGE):
     if header_version >= 1:
         sha.update(struct.pack('<I', 0))                  # recovery DTBO
     if header_version >= 2:
-        sha.update(struct.pack('<I', len(separate_tree)))  # DTB
+        sha.update(struct.pack('<I', len(dtb) if separate else 0))  # DTB
     header = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(kernel_part), BASE + KERNEL_OFFSET,
                          len(RAMDISK), BASE + RAMDISK_OFFSET, 0, 0, BASE + TAGS_OFFSET,
                          page, header_version, 0, b'', b'', sha.digest(), b'')
@@ -81,13 +84,13 @@ def boot_image(kernel, dtb, header_version, page=PAGE):
         size = len(header) + 16 + (12 if header_version >= 2 else 0)
         header += struct.pack('<IQI', 0, 0, size)
     if header_version >= 2:
-        header += struct.pack('<IQ', len(separate_tree), BASE + DTB_OFFSET)
+        header += struct.pack('<IQ', len(dtb) if separate else 0, BASE + DTB_OFFSET)
 
-    def padded(data):
+    def pads(data):
         return data + b'\0' * (-len(data) % page)
-    image = padded(header) + padded(kernel_part) + padded(RAMDISK)
-    if header_version >= 2:
-        image += padded(separate_tree)
+    image = pads(header) + pads(kernel_part) + pads(RAMDISK)
+    if separate:
+        image += pads(dtb)
     return image
 
 
@@ -115,8 +118,8 @@ def pack(shim, image, dtb, payload, uefi):
     page = uefi.get('page_size', PAGE)
     if version >= 2:
         # the tree is the v2 header's own section, not unused bytes in the kernel's gzip stream
-        return boot_image(gzip.compress(blob, 6, mtime=0), dtb, version, page)
-    return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, b'', version, page)
+        return boot_image(gzip.compress(blob, 6, mtime=0), version, dtb=dtb, page=page)
+    return boot_image(gzip.compress(blob, 6, mtime=0), version, dtb=dtb, page=page)
 
 
 def main():

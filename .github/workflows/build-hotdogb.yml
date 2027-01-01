@@ -17,6 +17,10 @@ jobs:
   kernel:
     runs-on: macos-15
     timeout-minutes: 300
+    env:
+      # the hotdogb package lives beside the code in this fork (devices-pkg/hotdogb), not in pexpert/boards:
+      # tools/boards.py and the builds look in DARWIN_DEVICES (doc/porting/porting.md, "a repository of your own")
+      DARWIN_DEVICES: ${{ github.workspace }}/devices-pkg
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v5
