@@ -5,14 +5,31 @@ name: build-hotdogb
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (default macos-26; macos-15 if the 26 pool is full)'
+        required: false
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+          - macos-26-intel
+          - macos-15-intel
   push:
+
+# one build per ref: a queue of duplicate dispatches is cancelled down to the latest
+concurrency:
+  group: build-hotdogb-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   kernel:
-    runs-on: macos-15
+    # (the default image is macOS 26 arm64; dispatch can pick macos-15 or an Intel image when that pool is full)
+    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
     timeout-minutes: 360
     env:
       # the hotdogb package lives beside the code in this fork (devices-pkg/hotdogb), not in pexpert/boards:
