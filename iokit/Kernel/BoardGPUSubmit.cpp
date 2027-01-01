@@ -9,7 +9,7 @@
 #include <kern/sched_prim.h>
 
 /* rung when a surface is named by a submission: the presenter may be waiting for it (MiniIOMobileFramebuffer show) */
-extern "C" uint32_t darwin_surface_drawn;
+extern "C" uint32_t darwin_surface_drawn = 0;
 
 /* ---- submissions, and pixels shown for a test ---- */
 
