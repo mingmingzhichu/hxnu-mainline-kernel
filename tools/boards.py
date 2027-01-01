@@ -137,7 +137,8 @@ BOARD_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True), 'soc': (str, True), 'features': ([str], True)},
     'backlight': {'type': (('dcs', 'soft', 'none'), True), 'panel_mode': (('command', 'video'), False),
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
-                  'byte_order': (('msb-first', 'lsb-first'), False)},
+                  'byte_order': (('msb-first', 'lsb-first'), False), 'hz': (int, False)},
+    'battery': {'r_mohm': (int, True), 'agree_tenths': (int, False)},
     'thermal': {'floor_mhz': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
@@ -714,6 +715,8 @@ def load(problems=None):
                 problems.add(f'{rel} [backlight]', 'two bytes need "byte_order"')
             if 'max' in light and light.get('bytes') in (1, 2) and light['max'] >= 1 << (8 * light['bytes']):
                 problems.add(f'{rel} [backlight]', f'max does not fit in {light["bytes"]} byte(s)')
+            if 'hz' in light and light['hz'] not in (60, 90):
+                problems.add(f'{rel} [backlight]', "hz is 60 or 90 (the panel's timing-switch refresh)")
             soft = '; until they are found, type "soft" works without them (doc/porting/porting.md, step 1)'
             for section in ('clocks', 'display'):
                 if section not in soc:
@@ -1070,10 +1073,14 @@ def table_text(socs, boards):
                 f'\t\t\t.type = {kind}, .video_mode = {int(light["panel_mode"] == "video")}, .bytes = {light["bytes"]},',
                 f'\t\t\t.lsb_first = {int(light.get("byte_order") == "lsb-first")}, .dsi = {soc["display"]["dsi0"]:#010x},',
                 f'\t\t\t.raw_min = {light["min"]}, .raw_max = {light["max"]}, .raw_restore = {light.get("restore", 0)},',
+                f'\t\t\t.panel_hz = {light.get("hz", 0)},',
                 '\t\t},',
             ]
         else:
             out.append(f'\t\t.backlight = {{ .type = {kind} }},')
+        battery = board.get('battery')
+        if battery:
+            out.append(f'\t\t.battery = {{ .r_mohm = {battery["r_mohm"]}, .agree_tenths = {battery.get("agree_tenths", 0)} }},')
         virtio = soc.get('virtio')
         if virtio:
             out.append(f'\t\t.virtio = {{ .mmio = {virtio["mmio"]:#010x}, .transports = {virtio["transports"]} }},')
@@ -1670,7 +1677,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
     if light.get('panel'):
         out.comment(f'The panel: {light["panel"]}' + (f' ("{light["panel_name"]}")' if light.get('panel_name') else ''))
     out.node('backlight')
-    for key in ('type', 'panel_mode', 'min', 'max', 'restore', 'bytes', 'byte_order'):
+    for key in ('type', 'panel_mode', 'min', 'max', 'restore', 'bytes', 'byte_order', 'hz'):
         if key in light:
             out.prop(boardfile.property_line(key, light[key]))
     out.end()

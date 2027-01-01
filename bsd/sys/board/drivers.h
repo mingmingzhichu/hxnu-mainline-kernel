@@ -61,6 +61,7 @@ void darwin_gsi_bt_init(void);          /* darwin-btd's */
 void darwin_gsi_modem_init(void);       /* darwin-modemd's */
 void darwin_gsi_battery_init(void);     /* Linux's power supply class */
 #endif
+void darwin_panel_init(void);         /* panel_hz=: the panel's own refresh before the display driver starts */
 void darwin_backlight_init(void);      /* backlight=N: the panel's light */
 void darwin_thermal_init(void);        /* thermal=N: held back when hot */
 void darwin_wifi_init(void);           /* wifi=1: the phone's Wi-Fi; wifi_step=N: the first N steps of it */

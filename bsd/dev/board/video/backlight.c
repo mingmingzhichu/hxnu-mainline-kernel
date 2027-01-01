@@ -333,9 +333,15 @@ dcs_start(void)
 {
 	uint32_t revision, control;
 
-	gcc = ml_io_map(profile.gcc, 0x80000);
-	dispcc = ml_io_map(profile.dispcc, 0x4000);
-	dsi = ml_io_map(profile.dsi, DSI_SIZE);
+	if (gcc == 0) {
+		gcc = ml_io_map(profile.gcc, 0x80000);
+	}
+	if (dispcc == 0) {
+		dispcc = ml_io_map(profile.dispcc, 0x4000);
+	}
+	if (dsi == 0) {
+		dsi = ml_io_map(profile.dsi, DSI_SIZE);
+	}
 	if (!dsi_reachable(mode >= 2)) {
 		say("backlight: dcs: the display block is off or its registers have no clock%s: nothing done\n",
 		    mode >= 2 ? "" : " (backlight=1 turns none on)");
@@ -396,23 +402,20 @@ int_clear(uint32_t bits)
 static bool found_known, found_cmd_mode;
 static uint32_t found_dma_control;
 
+/* the controller switched off: nothing more is sent this run */
 static bool
-dcs_send(uint32_t raw)
+dsi_controller_on(void)
 {
-	uint32_t words[4], length = 0, control, dma_control;
-	unsigned n = bl_dcs_brightness_words(raw, profile.bytes, profile.little_endian, 0, words, &length);
-	bool sent, error;
+	return (rd(dsi + DSI_CTRL) & DSI_CTRL_ENABLE) != 0;
+}
 
-	/* (`broken' is the caller's to look at: the run's end tries once more even so) */
-	if (n == 0 || !dsi_reachable(true)) {
-		return false;
-	}
+static bool
+dsi_cmd_fifo_send(const uint32_t words[4], unsigned n, uint32_t length)
+{
+	uint32_t control, dma_control;
+	bool sent;
+
 	control = rd(dsi + DSI_CTRL);
-	if (!(control & DSI_CTRL_ENABLE)) {
-		say("backlight: dcs: the controller has been switched off: no more commands this run\n");
-		broken = true;
-		return false;
-	}
 	if (profile.video_mode) {
 		/* between two frames: the end of one, then the command in the blanking after it */
 		int_clear(INT_VIDEO_DONE);
@@ -462,6 +465,26 @@ dcs_send(uint32_t raw)
 		wr(dsi + DSI_CTRL, rd(dsi + DSI_CTRL) & ~DSI_CTRL_CMD_MODE);
 	}
 	int_clear(INT_CMD_DMA_DONE);
+	return sent;
+}
+
+static bool
+dcs_send(uint32_t raw)
+{
+	uint32_t words[4], length = 0;
+	unsigned n = bl_dcs_brightness_words(raw, profile.bytes, profile.little_endian, 0, words, &length);
+	bool sent, error;
+
+	/* (`broken' is the caller's to look at: the run's end tries once more even so) */
+	if (n == 0 || !dsi_reachable(true)) {
+		return false;
+	}
+	if (!dsi_controller_on()) {
+		say("backlight: dcs: the controller has been switched off: no more commands this run\n");
+		broken = true;
+		return false;
+	}
+	sent = dsi_cmd_fifo_send(words, n, length);
 	if (!sent) {
 		/* (one may be lost to a moment's trouble; more in a row and the controller is not listening) */
 		broken = broken || ++unsent >= DCS_UNSENT_MAX;
@@ -477,6 +500,118 @@ dcs_send(uint32_t raw)
 	}
 	error_said = error;
 	return true;
+}
+
+/* ---- the panel's own refresh ---------------------------------------------------------------------- */
+
+/*
+ * The panel has two timings in the stock tree (samsung sofef03f_m: timing@0 at 60 Hz with vfront
+ * 0x4b8, timing@1 at 90 Hz with vfront 0x04), and the firmware leaves it in the first. It is a
+ * command-mode panel: it paces its own readouts, and its DCS timing-switch command is what moves
+ * it: F0 5A 5A (page unlock), 60 10 (timing@1; 60 00 returns to timing@0), F0 A5 A5 (page lock).
+ * The controller's own configuration stays as it is; the display driver reads the new period off
+ * the panel's readout counters (display_scan) and reports it to Darwin (refreshHz() -> darwin_panel_hz()).
+ *
+ * Board data: backlight { hz = <90> } (board.h panel_hz); boot-arg panel_hz=60 or 90 overrides it.
+ */
+static uint32_t panel_hz = 60;          /* 60 (as the firmware left it) or 90 after a successful switch */
+
+uint32_t
+darwin_panel_hz(void)
+{
+	return panel_hz;
+}
+
+/*
+ * One DCS packet as the stock tree's timing-switch command has them, all long writes (DT 0x39):
+ * the packet length (2 or 3 bytes), then the bytes themselves (39 01 00 00 00 00 02 60 10 and
+ * its like). Two FIFO words hold the header and the payload, padded with 0xff to the word.
+ */
+static bool
+panel_dcs_packet(const uint8_t *data, unsigned len)
+{
+	uint32_t words[4], length = 8;
+	uint8_t b[16];
+	unsigned n = 2;
+
+	if (len < 2 || len > 3) {
+		return false;
+	}
+	for (unsigned i = 0; i < sizeof(b); i++) {
+		b[i] = 0xff;
+	}
+	b[0] = (uint8_t) len;
+	b[1] = 0;
+	b[2] = DSI_DT_DCS_LONG_WRITE;
+	b[3] = DSI_CMD_LAST | DSI_CMD_LONG;
+	for (unsigned i = 0; i < len; i++) {
+		b[4 + i] = data[i];
+	}
+	for (unsigned i = 0; i < n; i++) {
+		words[i] = (uint32_t) b[4 * i] | (uint32_t) b[4 * i + 1] << 8 | (uint32_t) b[4 * i + 2] << 16 |
+		    (uint32_t) b[4 * i + 3] << 24;
+	}
+	if (n & 1) {
+		words[n++] = 0;
+	}
+	if (!dsi_reachable(true) || !dsi_controller_on()) {
+		return false;
+	}
+	return dsi_cmd_fifo_send(words, n, length);
+}
+
+/*
+ * The panel's refresh at start: if the board (or boot-arg panel_hz=) asks for 90 Hz, the three
+ * timing-switch packets are sent; a failure leaves it at 60 Hz and says so. Called before
+ * darwin_backlight_init(), whose DSI, GCC and DISPCC mappings this one leaves in place for it.
+ */
+void
+darwin_panel_init(void)
+{
+	static const uint8_t to_90[3][3] = {
+		{ 0xF0, 0x5A, 0x5A },           /* page unlock */
+		{ 0x60, 0x10, 0x00 },           /* timing@1: 90 Hz (sent as the two bytes 60 10) */
+		{ 0xF0, 0xA5, 0xA5 },           /* page lock */
+	};
+	const struct darwin_board *board = darwin_board();
+	uint32_t want;
+
+	bl_choose();
+	if (!PE_parse_boot_argn("panel_hz", &want, sizeof(want))) {
+		want = board != NULL ? board->backlight.panel_hz : 0;
+	}
+	if (want == 0 || want == 60) {
+		return;                         /* the firmware's 60 Hz stands */
+	}
+	if (want != 90) {
+		say("panel: panel_hz=%u: only 60 or 90 is known; the panel stays as it was\n", want);
+		return;
+	}
+	if (profile.dsi == 0 || profile.gcc == 0 || profile.dispcc == 0) {
+		say("panel: the board gives no DSI controller (or its clocks): the panel stays at 60 Hz\n");
+		return;
+	}
+	if (gcc == 0) {
+		gcc = ml_io_map(profile.gcc, 0x80000);
+	}
+	if (dispcc == 0) {
+		dispcc = ml_io_map(profile.dispcc, 0x4000);
+	}
+	if (dsi == 0) {
+		dsi = ml_io_map(profile.dsi, DSI_SIZE);
+	}
+	if (!dsi_reachable(true) || !dsi_controller_on()) {
+		say("panel: the DSI controller is off or its clock is missing: the panel stays at 60 Hz\n");
+		return;
+	}
+	for (unsigned i = 0; i < 3; i++) {
+		if (!panel_dcs_packet(to_90[i], i == 1 ? 2 : 3)) {
+			say("panel: timing-switch packet %u (of 3) did not go through: the panel stays at %u Hz\n", i + 1, panel_hz);
+			return;
+		}
+	}
+	panel_hz = 90;
+	say("panel: timing switched (F0 5A 5A; 60 10; F0 A5 A5): the panel scans at 90 Hz\n");
 }
 
 /* ---- the light, followed ------------------------------------------------------------------------- */

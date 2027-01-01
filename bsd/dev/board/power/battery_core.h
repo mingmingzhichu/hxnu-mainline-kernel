@@ -44,9 +44,15 @@ static const struct {
 
 /* the open-circuit voltage of a cell that reads MV with DISCHARGE_MA flowing out of it */
 static inline int
+bat_ocv_mv_r(int mv, int discharge_ma, int r_mohm)
+{
+	return mv + discharge_ma * r_mohm / 1000;
+}
+
+static inline int
 bat_ocv_mv(int mv, int discharge_ma)
 {
-	return mv + discharge_ma * BAT_R_MOHM / 1000;
+	return bat_ocv_mv_r(mv, discharge_ma, BAT_R_MOHM);
 }
 
 /* the charge at an open-circuit voltage, tenths of a percent */
@@ -73,19 +79,25 @@ bat_tenths_at(int ocv_mv)
  * when it agrees with the voltage's, else the voltage's. MV < 0: no voltage, and the firmware's figure as it is.
  */
 static inline int
-bat_estimate_tenths(int gauge_percent, int gauge_estimated, int mv, int discharge_ma)
+bat_estimate_tenths_r(int gauge_percent, int gauge_estimated, int mv, int discharge_ma, int r_mohm, int agree_tenths)
 {
 	int from_voltage;
 
 	if (mv < 0) {
 		return gauge_percent * 10;
 	}
-	from_voltage = bat_tenths_at(bat_ocv_mv(mv, discharge_ma));
+	from_voltage = bat_tenths_at(bat_ocv_mv_r(mv, discharge_ma, r_mohm));
 	if (gauge_estimated || gauge_percent < 0) {
 		return from_voltage;
 	}
-	return gauge_percent * 10 - from_voltage <= BAT_AGREE_TENTHS && from_voltage - gauge_percent * 10 <= BAT_AGREE_TENTHS ?
+	return gauge_percent * 10 - from_voltage <= agree_tenths && from_voltage - gauge_percent * 10 <= agree_tenths ?
 	       gauge_percent * 10 : from_voltage;
+}
+
+static inline int
+bat_estimate_tenths(int gauge_percent, int gauge_estimated, int mv, int discharge_ma)
+{
+	return bat_estimate_tenths_r(gauge_percent, gauge_estimated, mv, discharge_ma, BAT_R_MOHM, BAT_AGREE_TENTHS);
 }
 
 /*

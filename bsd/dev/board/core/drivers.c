@@ -157,6 +157,8 @@ darwin_drivers_init(void)
 		darwin_adreno_init();  /* boot-arg adreno=N: the GPU */
 	}
 	if (CONFIG_BACKLIGHT) {
+		darwin_panel_init();      /* boot-arg panel_hz=; board.dts backlight { hz = <90> }: the panel's refresh before
+		                          * the display driver starts, which reads it through darwin_panel_hz() */
 		darwin_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
 	}
 	if (CONFIG_QCOM_THERMAL) {

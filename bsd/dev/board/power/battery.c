@@ -286,13 +286,17 @@ battery_tell_ios(const struct loader_battery *sample)
 	/* (a current that cannot be is none: battery_core.h, BAT_MOST_MA) */
 	const int ma = sample->current_ma >= -BAT_MOST_MA && sample->current_ma <= BAT_MOST_MA ? sample->current_ma : 0;
 	const int gaining = external && ma < BAT_GAINING_MA;
+	const struct darwin_board *board = darwin_board();
+	const int r_mohm = board != NULL && board->battery.r_mohm != 0 ? (int)board->battery.r_mohm : BAT_R_MOHM;
+	const int agree_tenths = board != NULL && board->battery.agree_tenths != 0 ? board->battery.agree_tenths : BAT_AGREE_TENTHS;
 	struct darwin_battery_state state;
 
 	if (battery_source_dsp) {
 		return;
 	}
 	battery_shown_tenths = bat_shown_tenths(battery_shown_tenths,
-	    bat_estimate_tenths(sample->soc_percent, (sample->flags & LOADER_BATTERY_SOC_ESTIMATED) != 0, mv, ma), gaining);
+	    bat_estimate_tenths_r(sample->soc_percent, (sample->flags & LOADER_BATTERY_SOC_ESTIMATED) != 0, mv, ma,
+	        r_mohm, agree_tenths), gaining);
 	if (battery_shown_override <= 100) {
 		battery_shown_tenths = (int)battery_shown_override * 10;
 	}

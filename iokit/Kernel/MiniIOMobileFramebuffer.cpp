@@ -133,7 +133,7 @@ static TUNABLE(uint32_t, gDiff, "fb_diff", 0);
  * panel is worked out from the four of the picture around where it falls (bilinear).
  */
 static TUNABLE(uint32_t, gFilter, "fb_filter", 1);
-static TUNABLE(uint32_t, gRefreshHz, "fb_hz", kFBRefreshHz);
+static TUNABLE(uint32_t, gRefreshHz, "fb_hz", 0);        /* 0: the panel's own refresh (darwin_panel_hz) */
 /*
  * Boot-arg fb_calm_hz=N (60; 0: no limit): frames a second at most while no finger has been on the screen for CALM_AFTER_MS,
  * when the display refreshes faster. Whatever moves by itself -- a wallpaper, a lock screen -- was drawn 120 times a second
@@ -310,7 +310,13 @@ refreshHz(void)
 		return panelHz;
 	}
 #endif
-	return gRefreshHz >= 1 && gRefreshHz <= 240 ? gRefreshHz : kFBRefreshHz;
+	uint32_t hz;
+
+	if (gRefreshHz >= 1 && gRefreshHz <= 240) {
+		return gRefreshHz;              /* fb_hz=N: told by hand */
+	}
+	hz = darwin_panel_hz();             /* the panel's own: 90 if its timing was switched (panel_hz), else 60 */
+	return hz >= 1 && hz <= 240 ? hz : kFBRefreshHz;
 }
 static inline uint32_t
 recStep(void)
@@ -538,7 +544,8 @@ setNumber(OSDictionary * dict, const char * key, uint64_t value)
 /*
  * The modes of the display, the way CoreAnimation reads them (the properties TimingElements
  * and ColorElements; without a mode it draws nothing). One timing, the panel's size at
- * refreshHz() (60 Hz, boot-arg fb_hz=N: at N; under the GSI the panel's own), with one colour mode, 8-bit RGB. The identifiers are what "the current mode"
+ * refreshHz() (the panel's own: 90 after panel_hz switches it, else the firmware's 60; boot-arg fb_hz=N: at N; under the GSI
+ * the panel's own), with one colour mode, 8-bit RGB. The identifiers are what "the current mode"
  * (block 0x40) answers with.
  */
 

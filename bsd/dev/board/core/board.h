@@ -132,7 +132,17 @@ struct darwin_board {
 		uint32_t dsi;                   /* the DSI controller's registers */
 		uint32_t raw_min, raw_max;      /* the panel's numbers for the lowest and highest brightness */
 		uint32_t raw_restore;           /* what the panel is left at for the loader */
+		uint32_t panel_hz;              /* the refresh to switch the panel to at start: 0 (as the firmware left it),
+		                                 * 90 (its timing@1 through the DCS timing-switch command); overridden by
+		                                 * boot-arg panel_hz= */
 	} backlight;
+
+	/* the battery's gauge model (board: battery { }; board/battery_core.h): what differs from one phone's cell to
+	 * the next. 0: the built-in values (BAT_R_MOHM, BAT_AGREE_TENTHS) */
+	struct {
+		uint32_t r_mohm;                 /* cell and path resistance, milliohms */
+		int32_t agree_tenths;            /* the gauge is believed within this many tenths of a percent of the voltage's */
+	} battery;
 
 	/* the Adreno's blocks (soc: adreno { }); what differs from one phone to the next is gpu { } below */
 	struct {

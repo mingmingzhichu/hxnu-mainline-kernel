@@ -44,6 +44,8 @@ uint32_t darwin_backlight_dim(void);           /* how much of a pixel to keep th
 bool darwin_backlight_lit(void);              /* the display is lit, on or dimmed: not dark */
 void darwin_backlight_set_redraw(void (*redraw)(void));        /* ... and whom to tell when that changes */
 void darwin_backlight_set_cap(uint32_t level); /* the thermal limiter: the most the panel may show, 0 to 1000 */
+/* the panel's own refresh, as the backlight driver switched it (bsd/dev/board/video/backlight.c: darwin_panel_init): 60, or 90 after a timing switch */
+uint32_t darwin_panel_hz(void);
 void darwin_als_report(uint32_t millilux, const char *source); /* a light sensor's reading */
 __END_DECLS
 
