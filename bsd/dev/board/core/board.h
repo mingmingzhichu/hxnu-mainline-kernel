@@ -55,6 +55,7 @@ enum {
 	DARWIN_HAS_CAMERA_SM7325   = 1u << 10,  /* cameras on an SM7325's camera blocks, powered by a PM8008, wired as
 	                                         * the board's camera { } says (bsd/dev/board/media/camera.c) */
 	DARWIN_HAS_WIFI_WCN6750    = 1u << 11,  /* a WCN6750 radio on the SoC's own Wi-Fi DSP (bsd/dev/board/net/wifi.c) */
+	DARWIN_HAS_WIFI_WCN3990    = 1u << 25,  /* a WCN3990 radio on the modem's DSP (the native stack, bsd/dev/board/net/wcn3990.c) */
 	DARWIN_HAS_MIC_WCD938X     = 1u << 12,  /* the microphones on a WCD938x codec, through the audio DSP (bsd/dev/board/sound/mic.c) */
 	DARWIN_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (bsd/dev/board/bluetooth/bt_uart.c) */
 	DARWIN_HAS_MODEM_SM7325    = 1u << 18,  /* an SM7325's modem, its packet engine and the SIM as this phone has them
@@ -219,6 +220,7 @@ struct darwin_board {
 	/* the way to the SoC's other processors (soc: ipc { }) */
 	struct {
 		uint32_t aoss;                  /* the always-on processor's mailbox (QMP) */
+		uint32_t apcs;                  /* SM8150: the APCS mailbox block (glink/smp2p doorbells); 0: not said */
 		uint32_t ipcc;                  /* the block the processors ring each other through */
 		uint32_t ipcc_interrupt;        /* ... its interrupt, as an SPI of the device tree's; 0: not said */
 		uint32_t smem, smem_size;       /* the memory they share, as the boot loader laid it out */

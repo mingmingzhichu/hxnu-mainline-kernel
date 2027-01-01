@@ -61,6 +61,14 @@
 		default-speed = <5>;            // 675 MHz (NOM_L1): this bin's top. 585 is adreno_speed=4, 427 is 3
 	};
 
+	// The WCN3990 radio (feature "wifi-wcn3990"): its firmware (modem.mdt + segments, wlanmdsp.mbn,
+	// firmware-5.bin) runs on the MPSS, whose reserved memory is memory@8dc00000 (0xa000000).
+	wifi {
+		radio-model = <2>;
+		dsp-memory = <0x8dc00000>;
+		dsp-memory-size = <0x0a000000>;
+	};
+
 	// Temperature: the SM8150's two TSENS controllers (soc.dtsi thermal { }: 0xc263000 and 0xc265000,
 	// the same pair the stock DT calls thermal-sensor@c263000 / @c265000). thermal=1 (the default) logs
 	// the hottest reading every ten seconds; thermal=2 also holds the cores' rows back from the floors

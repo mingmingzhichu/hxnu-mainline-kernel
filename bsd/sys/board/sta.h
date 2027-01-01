@@ -42,7 +42,7 @@ struct darwin_sta_scan {
 	uint16_t dwell_ms;                      /* on each channel; 0: the radio's own */
 };
 
-enum { DARWIN_STA_OPEN, DARWIN_STA_WPA2_PSK };
+enum { DARWIN_STA_OPEN, DARWIN_STA_WPA2_PSK, DARWIN_STA_WPA3_SAE, DARWIN_STA_WPA2_8021X };
 
 struct darwin_sta_join {
 	uint8_t ssid[32], ssid_length;
@@ -57,6 +57,8 @@ enum darwin_sta_phase { DARWIN_STA_OFF, DARWIN_STA_IDLE, DARWIN_STA_SCANNING, DA
 struct darwin_sta_state {
 	enum darwin_sta_phase phase;
 	struct darwin_sta_bss bss;             /* the network joined or being joined */
+	int security;                           /* how the network was joined (DARWIN_STA_*) */
+	uint8_t akm;                            /* the RSN AKM suite number of an 802.1X link, 0 otherwise */
 	int last_error;                         /* why the last join failed or the network was lost (an errno); 0: it was not */
 	/* how the network joined is heard and spoken to now, as the radio last said (quality()); 0: not known */
 	int16_t noise;                          /* dBm: the noise floor the radio measures its signal against */
@@ -93,6 +95,7 @@ struct darwin_sta_ops {
 	/* while a network is joined, every few seconds: how it is heard now, asked of the radio (it may sleep); true: the
 	 * signal or the rate changed since it was last asked. NULL: the radio cannot tell. */
 	bool (*quality)(void);
+	int (*pmk)(const uint8_t pmk[32]);      /* 802.1X: the PMK once EAP is over; 0, or an errno */
 	/*
 	 * The regulatory country Darwin's locale settled on (two capitals), for the radio to keep to: 0, or an errno. NULL:
 	 * the radio works its country out itself (a firmware that reads it off the access points it hears).

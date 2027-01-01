@@ -167,6 +167,9 @@ darwin_drivers_init(void)
 	if (CONFIG_WIFI_WCN6750) {
 		darwin_wifi_init();  /* boot-arg wifi=1 */
 	}
+	if (CONFIG_WIFI_WCN3990) {
+		wcn3990_mpss_init(); /* boot-arg wifi=1: the native WCN3990 stack on the modem's DSP */
+	}
 	if (CONFIG_AUDIO_DSP) {
 		darwin_adsp_init();  /* boot-arg adsp=1: the audio DSP; sound, the microphones and the battery's details follow it */
 	}
@@ -234,6 +237,7 @@ darwin_drivers_stop(void)
 {
 	darwin_adreno_stop();           /* a GPU kept for the system is given back while there is a thread to wait in */
 	darwin_wifi_stop();
+	wcn3990_mpss_stop();
 	darwin_adsp_stop();
 	darwin_mpss_stop();
 }

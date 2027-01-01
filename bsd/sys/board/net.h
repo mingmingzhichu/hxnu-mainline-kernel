@@ -24,7 +24,7 @@
 #include <sys/kpi_mbuf.h>
 
 #define DARWIN_NET_FRAME_MAX   1514
-#define DARWIN_NET_UNITS       2       /* en0: the radio (or virtio); en1: the modem's packets (bsd/dev/board/modem/cell.c) */
+#define DARWIN_NET_UNITS       3       /* en0: the radio (or virtio); en1: the modem's packets (bsd/dev/board/modem/cell.c); en2: the AP */
 
 struct darwin_net_link {
 	const char *    name;           /* for the log */
@@ -46,6 +46,7 @@ struct darwin_net_link {
 	 * leaves it NULL.
 	 */
 	unsigned        (*poll)(void);
+	unsigned        poll_fast_us;   /* if set, use this delay (us) while briefly idle */
 };
 
 /* Make en<unit> on top of that link (the structure must stay). One link per unit, once: false if there is one already. */

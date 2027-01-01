@@ -21,4 +21,16 @@ config WIFI_WCN6750
 	  driver (makedefs/lx) behind a station boundary, Apple80211's requests answered (bsd/dev/board/net/wifi.c, the board's
 	  "wifi-wcn6750", wifi=1).
 
+config WIFI_WCN3990
+	bool "WCN3990 Wi-Fi on the modem's DSP (native stack)"
+	default y
+	select QCOM_SCM
+	select QCOM_SMMU
+	select QCOM_QRTR
+	select QCOM_RPMH
+	select QCOM_TLMM
+	help
+	  The native WCN3990 stack from the Nabu port: the modem's firmware (MPSS) started through TrustZone, WLFW over
+	  QRTR, HTC/WMI/HTT and the station in bsd/dev/board/wcn3990*.c, the board's "wifi-wcn3990", wifi=1.
+
 endmenu

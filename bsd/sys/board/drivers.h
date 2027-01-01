@@ -64,6 +64,7 @@ void darwin_gsi_battery_init(void);     /* Linux's power supply class */
 void darwin_backlight_init(void);      /* backlight=N: the panel's light */
 void darwin_thermal_init(void);        /* thermal=N: held back when hot */
 void darwin_wifi_init(void);           /* wifi=1: the phone's Wi-Fi; wifi_step=N: the first N steps of it */
+void wcn3990_mpss_init(void);          /* wifi=1: the native WCN3990 stack on the modem's DSP (net/wcn3990.c) */
 void darwin_adsp_init(void);           /* adsp=1: the audio DSP started and linked; adsp_step=N: the first N steps */
 void darwin_mpss_init(void);           /* modem=1: the modem started and linked; modem_step=N: the first N steps */
 void darwin_audio_init(void);          /* /dev/darwin-audio */
@@ -84,6 +85,7 @@ void darwin_apfs_check_init(void);     /* (APFS) the checks of the file system a
 void darwin_var_save_on_return(void);  /* first of all, while the system is still whole: the data volume into the flash (ufs.c) */
 void darwin_adreno_stop(void);         /* the GPU kept for the system given back */
 void darwin_wifi_stop(void);           /* the Wi-Fi DSP shut down, if it was started */
+void wcn3990_mpss_stop(void);          /* the modem and its Wi-Fi shut down, if they were started */
 void darwin_adsp_stop(void);           /* ... and the audio DSP */
 void darwin_mpss_stop(void);           /* ... and the modem */
 
