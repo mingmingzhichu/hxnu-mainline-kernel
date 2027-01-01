@@ -79,7 +79,13 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 	struct glink_packet *packet;
 	unsigned from = CHANNELS;
 	bool gave_up = false;
+	thread_t on = current_thread();
 
+	/* (a thread that wakes on the DSP's rings: at home on the small cores, leaving the big ones to the interface) */
+	thread_set_thread_name(on, "adsp-link");
+	if (thread_soft_bind_pset_type(on, 'E') != KERN_SUCCESS) {
+		printf(BRINGUP_OF ": link: stays on any core\n");
+	}
 	bzero(&last, sizeof(last));
 	dsp_words(&last);
 	while (link_wanted) {

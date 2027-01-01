@@ -2682,7 +2682,20 @@ diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
  #else
  #error processor not supported
  #endif
-@@ -609,7 +628,21 @@
+@@ -495,7 +514,11 @@
+ 
+ #define SPSR_INTERRUPTS_ENABLED(x) (!(x & DAIF_FIQF))
+ 
+-#if HAS_ARM_FEAT_SSBS2
++/* (coral 0088: the generic machine is built for no particular chip, so a load waited there for every older store
++ * whose address was not known yet, in the kernel and in every program. Cores from the Cortex-A55 and A76 on have the
++ * bit that lets it go ahead, others ignore it. The two instructions for it (HAS_ARM_FEAT_SSBS2) are not needed for
++ * this: an exception takes it from SCTLR_EL1.DSSBS and a return to a program from its saved state.) */
++#if HAS_ARM_FEAT_SSBS2 || defined(ARM64_BOARD_CONFIG_BCM2837)
+ #define PSR64_SSBS_U32_DEFAULT  PSR64_SSBS_32
+ #define PSR64_SSBS_U64_DEFAULT  PSR64_SSBS_64
+ #define PSR64_SSBS_KRN_DEFAULT  PSR64_SSBS_64
+@@ -609,7 +632,21 @@
  
  #define SCTLR_RESERVED     ((3ULL << 28) | (1ULL << 20))
  #if defined(HAS_APPLE_PAC)
@@ -2705,7 +2718,7 @@ diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
  // 31    PACIA_ENABLED AddPACIA and AuthIA functions enabled
  #define SCTLR_PACIA_ENABLED_SHIFT 31
  #define SCTLR_PACIA_ENABLED       (1ULL << SCTLR_PACIA_ENABLED_SHIFT)
-@@ -620,6 +653,7 @@
+@@ -620,6 +657,7 @@
  #define SCTLR_PACDA_ENABLED       (1ULL << 27)
  // 13    PACDB_ENABLED  AddPACDB and AuthDB functions enabled
  #define SCTLR_PACDB_ENABLED       (1ULL << 13)
@@ -2713,6 +2726,19 @@ diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
  
  #define SCTLR_PAC_KEYS_ENABLED    (SCTLR_PACIA_ENABLED | SCTLR_PACIB_ENABLED | SCTLR_PACDA_ENABLED | SCTLR_PACDB_ENABLED)
  #endif /* defined(HAS_APPLE_PAC) */
+@@ -721,8 +759,12 @@
+ #define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
+ #else
+ #define SCTLR_EIS_DEFAULT         (SCTLR_EIS)
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS   /* (coral 0088: see PSR64_SSBS_U64_DEFAULT) */
++#else
+ #define SCTLR_DSSBS_DEFAULT       (0)
+ #endif
++#endif
+ 
+ #if ERET_IS_NOT_CONTEXT_SYNCHRONIZING
+ #define SCTLR_EOS_DEFAULT         (0)
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c

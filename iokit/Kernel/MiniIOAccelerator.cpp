@@ -78,10 +78,10 @@ IOReturn GsiGpuNewUserClient(IOService * provider, task_t owningTask, void * sec
 
 static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
 
-#if DARWIN_GSI
-/* boot-args gpu_plugin= and gpu_class=: the GPU's plug-in under other names, in an image made with them; empty: ours */
+/* boot-args gpu_plugin= and gpu_class=: the GPU's plug-in under other names, in an image made with them; empty: ours
+ * (also on a phone: a root packed before the plug-in's name changed keeps its /System/Library/Extensions entry under
+ * the old one, and MetalPluginName has to name a bundle that is there) */
 static char gPluginName[64], gPluginClass[64];
-#endif
 
 /* the two the service names, and the only ones it takes (setProperties) */
 static const char *
@@ -93,7 +93,7 @@ acceleratorPluginName(void)
 	}
 	return gAcceleratorGpu || gAcceleratorVulkan ? kAcceleratorGpuName : gAcceleratorMali ? kAcceleratorMaliName : kAcceleratorPluginName;
 #else
-	return kAcceleratorPluginName;
+	return gPluginName[0] != '\0' ? gPluginName : kAcceleratorPluginName;
 #endif
 }
 
@@ -106,7 +106,7 @@ acceleratorPluginClassName(void)
 	}
 	return gAcceleratorGpu || gAcceleratorVulkan || gAcceleratorMali ? kAcceleratorGpuClassName : kAcceleratorPluginClassName;
 #else
-	return kAcceleratorPluginClassName;
+	return gPluginClass[0] != '\0' ? gPluginClass : kAcceleratorPluginClassName;
 #endif
 }
 
@@ -264,9 +264,9 @@ MiniIOAcceleratorStart(IOService * provider)
 	}
 	renderer = onProcessor == 1 ? "processor" : onProcessor == 0 ? "GPU" : "GPU or processor";
 	gAcceleratorTakesProperties = hasMetal;
-#if DARWIN_GSI
 	PE_parse_boot_arg_str("gpu_plugin", gPluginName, sizeof(gPluginName));
 	PE_parse_boot_arg_str("gpu_class", gPluginClass, sizeof(gPluginClass));
+#if DARWIN_GSI
 	darwin_gsi_gpu_init();  /* (this may come before bsd_init()'s drivers) */
 	if (gAcceleratorTakesProperties && gsi_gpu_region_size() == 0) {
 		IOLog("IOAcceleratorES: metal=%u, but the launcher started no GPU (darwin-gpud): no Metal\n", metal);
