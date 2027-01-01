@@ -13,7 +13,7 @@ permissions:
 jobs:
   kernel:
     runs-on: macos-15
-    timeout-minutes: 300
+    timeout-minutes: 360
     env:
       # the hotdogb package lives beside the code in this fork (devices-pkg/hotdogb), not in pexpert/boards:
       # tools/boards.py and the builds look in DARWIN_DEVICES (doc/porting/porting.md, "a repository of your own")
@@ -72,7 +72,7 @@ jobs:
       # The Metal driver's plug-in (gpu/build.sh): the engine's arm64e code over Mesa's AIR->NIR->ir3 compiler,
       # cross-built for the phone with the kernel's xnu-clang (made by Build kernel) and Mesa's iOS archives
       # (gpu/tools/mk-mesa.sh). Its cache key is the sources' hash (gpu/Makefile: CACHE_BUILD), the same one the
-      # metal-seed job below gives the host sweep, so a seed of that job is found by this plug-in.
+      # seed step below gives the host sweep, so a seed of that sweep is found by this plug-in.
       - name: Build the GPU plug-in (Gpu)
         run: |
           brew install meson ninja bison flex ldid openssl@3
@@ -96,39 +96,22 @@ jobs:
           path: gpu/out/plugin/Gpu
           if-no-files-found: error
 
-  # The compiled-stage cache seed (gpu/compiler/compiler.cpp: kCacheBuild, stageCacheName): the same compiler built
-  # for the host compiles the static default variants of the system's Metal libraries
-  # (devices-pkg/hotdogb/seed/seed-input.tar.xz), with the same key the phone's Gpu of this commit gets from the
-  # sources (gpu/Makefile: CACHE_BUILD), and the resulting stages go into the small image's
-  # /darwin/share/gpu-cache (userland/darwin/userland/root26-darwin.sh). The phone takes a stage only when its name
-  # is one this build of the compiler computes, so a seed compiled here is taken by the engine of this same commit.
-  # macOS like the engine's own builds: host sweep with Apple clang (the iOS plug-in is xnu-clang's), Mesa's
-  # host build with its darwin patches.
-  metal-seed:
-    name: Metal stage-cache seed (host sweep)
-    # (the kernel first: one macOS runner at a time, and the kernel is what the phone waits for)
-    needs: kernel
-    runs-on: macos-15
-    timeout-minutes: 180
-    env:
-      XNUDEPS: ${{ github.workspace }}/xnu-deps
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Install host Mesa build tools
+      # The compiled-stage cache seed (gpu/compiler/compiler.cpp: kCacheBuild, stageCacheName): the same compiler
+      # built for the host compiles the static default variants of the system's Metal libraries
+      # (devices-pkg/hotdogb/seed/seed-input.tar.xz), with the same key the phone's Gpu of this commit gets from
+      # the sources (gpu/Makefile: CACHE_BUILD), and the resulting stages go into the small image's
+      # /darwin/share/gpu-cache (userland/darwin/userland/root26-darwin.sh). The phone takes a stage only when its
+      # name is one this build of the compiler computes, so a seed compiled here is taken by the engine of this
+      # same commit. In this job's macOS runner after the kernel and plug-in, so the seed does not queue a second
+      # macOS runner: host sweep with Apple clang (the iOS plug-in is xnu-clang's), Mesa's host build with its
+      # darwin patches.
+      - name: Build host Mesa and sweep, compile the Metal stage-cache seed
+        env:
+          XNUDEPS: ${{ github.workspace }}/xnu-deps
         run: |
           brew install meson ninja bison flex xz coreutils python@3.12
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix python@3.12)/libexec/bin:$PATH"
           meson --version; ninja --version; bison --version | head -1; flex --version | head -1; c++ --version | head -1
-
-      - name: Build host Mesa and sweep, compile the seed
-        run: |
           cd gpu
           bash tools/mk-mesa-host.sh
           make sweep MESA=1 -j"$(sysctl -n hw.ncpu)"
