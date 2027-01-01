@@ -55,30 +55,40 @@ def uefi_board(name):
     return name, found[name]
 
 
-def boot_image(kernel, header_version):
-    """An Android boot image, version 0, 1 or 2, of a kernel and the placeholder ramdisk."""
+def boot_image(kernel, dtb, header_version, page=PAGE):
+    """An Android boot image, version 0, 1 or 2, of a kernel, the device tree and the placeholder ramdisk.
+
+    Version 1 and below: the device tree rides after the gzip stream inside the kernel section (unused_data).
+    Version 2: the tree is its own section at DTB_OFFSET and its size is stated in the header (dtb_size) --
+    what an ABL reading only v2's declared tree takes (OnePlus 7T: a v2 header without dtb_size never leaves
+    fastboot). page is the boot image's page size, 2048 unless the board says otherwise."""
     if header_version not in (0, 1, 2):
         raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1 and 2 are made here')
+    separate_tree = dtb if header_version >= 2 else b''
+    kernel_part = kernel if header_version >= 2 else kernel + dtb
     sha = hashlib.sha1()
-    for part in (kernel, RAMDISK, b''):                   # kernel, ramdisk, second stage
+    for part in (kernel_part, RAMDISK, b''):              # kernel, ramdisk, second stage
         sha.update(part)
         sha.update(struct.pack('<I', len(part)))
     if header_version >= 1:
         sha.update(struct.pack('<I', 0))                  # recovery DTBO
     if header_version >= 2:
-        sha.update(struct.pack('<I', 0))                  # DTB
-    header = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(kernel), BASE + KERNEL_OFFSET,
+        sha.update(struct.pack('<I', len(separate_tree)))  # DTB
+    header = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(kernel_part), BASE + KERNEL_OFFSET,
                          len(RAMDISK), BASE + RAMDISK_OFFSET, 0, 0, BASE + TAGS_OFFSET,
-                         PAGE, header_version, 0, b'', b'', sha.digest(), b'')
+                         page, header_version, 0, b'', b'', sha.digest(), b'')
     if header_version >= 1:
         size = len(header) + 16 + (12 if header_version >= 2 else 0)
         header += struct.pack('<IQI', 0, 0, size)
     if header_version >= 2:
-        header += struct.pack('<IQ', 0, BASE + DTB_OFFSET)
+        header += struct.pack('<IQ', len(separate_tree), BASE + DTB_OFFSET)
 
-    def page(data):
-        return data + b'\0' * (-len(data) % PAGE)
-    return page(header) + page(kernel) + page(RAMDISK)
+    def padded(data):
+        return data + b'\0' * (-len(data) % page)
+    image = padded(header) + padded(kernel_part) + padded(RAMDISK)
+    if header_version >= 2:
+        image += padded(separate_tree)
+    return image
 
 
 def pack(shim, image, dtb, payload, uefi):
@@ -101,7 +111,12 @@ def pack(shim, image, dtb, payload, uefi):
                          f'it. Send big images over USB instead (bench ramdisk)')
     blob = shim + image + payload
     blob += b'\0' * (-len(blob) % 16)
-    return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, uefi.get('header_version', 1))
+    version = uefi.get('header_version', 1)
+    page = uefi.get('page_size', PAGE)
+    if version >= 2:
+        # the tree is the v2 header's own section, not unused bytes in the kernel's gzip stream
+        return boot_image(gzip.compress(blob, 6, mtime=0), dtb, version, page)
+    return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, b'', version, page)
 
 
 def main():

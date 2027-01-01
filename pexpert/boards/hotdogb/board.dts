@@ -168,5 +168,6 @@
 		fd-base = <0x9FC00000>;      // where the UEFI runs: FD_BASE of the port's memory map
 		fd-size = <0x300000>;        // the size of SILICIUM_UEFI.fd
 		header-version = <2>;        // this ABL reads v1 with no tree declared as "nothing to boot"
+		page-size = <4096>;          // 4096-byte pages: the 2048-page v2 image never leaves this ABL
 	};
 };

@@ -316,6 +316,7 @@
 		//                              // says the same; mkboot.py compares them)
 		// fd-size = <0x200000>;        // the size of SILICIUM_UEFI.fd
 		// header-version = <1>;        // the Android boot image header its bootloader takes (default 1)
+		// page-size = <4096>;          // the boot image's page size when the bootloader wants 4096 (default 2048)
 	// };
 
 	// How tools/bench and boot26.py (--board NAME) start this phone. Optional; when it is there, all three keys are.

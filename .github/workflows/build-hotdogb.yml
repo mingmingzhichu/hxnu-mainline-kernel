@@ -46,8 +46,13 @@ jobs:
         run: makedefs/build.sh
 
       - name: Build loader
+        env:
+          # Mu-Silicium's hotdogb port copies the payload to 0xEF000000 and reserves 80 MB for it
+          # (devices/hotdogb/uefi/files/.../MemoryMapLib.c "XNU Payload"); upstream's default is
+          # 0xF0000000, 64 MB, which is both the wrong address and too small for the 21 MB kernel
+          # plus a 47 MB small image.
+          LOADER_CFLAGS: -DPAYLOAD_BASE=0xEF000000ULL -DPAYLOAD_MAX_SIZE=0x05000000ULL
         run: boot/loader/build.sh
-        continue-on-error: true
 
       - name: Collect artifacts
         run: |
