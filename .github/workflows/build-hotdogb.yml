@@ -26,7 +26,8 @@ jobs:
       - name: Tools
         run: |
           bash tools/setup-macos.sh --install
-          bash tools/setup-macos.sh --check
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          PATH="$(brew --prefix llvm)/bin:$PATH" bash tools/setup-macos.sh --check
 
       - name: Board check
         run: |
