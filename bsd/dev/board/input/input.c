@@ -416,6 +416,14 @@ darwin_input_init(void)
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "darwin-touch") == NULL) {
 		printf("darwin-touch: cannot create the device\n");
 	}
+	/*
+	 * A root packed for the port before the name changed: the library inserted in backboardd opens
+	 * /dev/hakios-touch (src/inject.c, HAKIOS_TOUCH_DEVICE) and would otherwise find no touch screen.
+	 * The records are the same 24 bytes, so the old name is the same device.
+	 */
+	if (major >= 0) {
+		(void)devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-touch");
+	}
 	exit_call = thread_call_allocate(exit_hold_elapsed, NULL);
 	/* uefi_touch_shared_pa=ADDRESS: the page the loader shares UEFI AbsolutePointer touches in (the loader gives it) */
 	if (PE_parse_boot_argn("uefi_touch_shared_pa", &shared_pa, sizeof(shared_pa)) && shared_pa != 0) {
