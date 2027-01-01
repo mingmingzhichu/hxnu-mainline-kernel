@@ -125,13 +125,17 @@ adreno_step_core_space(void)
 {
 	const uint8_t *microcode;
 	uint64_t size = 0;
-	uint32_t stream1 = 1, private = 0;
+	uint32_t stream1 = adreno_is_a640() ? 0 : 1, private = 0;
 	uint64_t kernels;
 
 	if (!adreno_cx_ready() || !adreno_is.core_on) {
 		return false;
 	}
-	PE_parse_boot_argn("adreno_stream1", &stream1, sizeof(stream1));
+	if (adreno_is_a640()) {
+		stream1 = 0;                    /* SM8150 dt: streams 0 and 1 share one 0x401 match, so no separate stream 1 context */
+	} else {
+		PE_parse_boot_argn("adreno_stream1", &stream1, sizeof(stream1));
+	}
 	/*
 	 * gpu_private=1: the ring and the page of fences for the core's privileged accesses alone, as Linux maps them
 	 * (MSM_BO_MAP_PRIV): CP_APRIV_CNTL makes the ring's own fetches and writes privileged, and a program's command buffer,
@@ -142,8 +146,10 @@ adreno_step_core_space(void)
 	if (private) {
 		printf("adreno: gpu_private=1: the ring and the fences are the core's privileged accesses' alone\n");
 	}
-	announce("make the 3D core's memory: its ring, its microcode (fw/a660_sqe.fw), a page to try writing to");
-	microcode = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw", "a660_sqe.fw", &size);
+	announce("make the 3D core's memory: its ring, its microcode (fw/a630_sqe.fw on a 640, fw/a660_sqe.fw on the "
+	    "A660 family), a page to try writing to");
+	microcode = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw",
+	    adreno_is_a640() ? "a630_sqe.fw" : "a660_sqe.fw", &size);
 	if (microcode == NULL || size < 8 || size > 0x40000 ||
 	    !adreno_block_new(&adreno_core_space, &core_ring, CORE_RING_ADDRESS, CORE_RING_SIZE, kernels) ||
 	    !adreno_block_new(&adreno_core_space, &core_sqe, CORE_SQE_ADDRESS, (uint32_t)size - 4, PTE_CORE | PTE_READ_ONLY) ||
@@ -327,11 +333,18 @@ adreno_step_core_start(void)
 	put64(&adreno_core, "uche_write_range_max", UCHE_WRITE_RANGE_MAX, 0x0001ffffffffffc0ull);
 	put64(&adreno_core, "uche_trap_base", UCHE_TRAP_BASE, 0x0001fffffffff000ull);
 	put64(&adreno_core, "uche_write_thru_base", UCHE_WRITE_THRU_BASE, 0x0001fffffffff000ull);
+	if (adreno_is_a640()) {
+		/* the 640's UCHE gmem window (1 MB at 0; matches gmem-bytes and darwin_gpu_parameter's GMEM_BASE) */
+		put64(&adreno_core, "uche_gmem_range_min", GPU_WORD(0x0e0b), 0x00100000ull);
+		put64(&adreno_core, "uche_gmem_range_max", GPU_WORD(0x0e0d), 0x001fffffull);
+	}
 	put(&adreno_core, "uche_filter_cntl", UCHE_FILTER_CNTL, 0x804);
 	put(&adreno_core, "uche_cache_ways", UCHE_CACHE_WAYS, 0x4);
 	put(&adreno_core, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x02000140);
 	put(&adreno_core, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
-	put(&adreno_core, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);
+	if (!adreno_is_a640()) {
+		put(&adreno_core, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);   /* (no LPAC on the 640) */
+	}
 	put(&adreno_core, "cp_mem_pool_size", CP_MEM_POOL_SIZE, 128);
 	put(&adreno_core, "pc_dbg_eco_cntl", PC_DBG_ECO_CNTL, (adreno_profile ? adreno_profile->primitive_fifo : 0x00200000) | 0x200);
 	put(&adreno_core, "cp_ahb_cntl", CP_AHB_CNTL, 1);
@@ -340,14 +353,15 @@ adreno_step_core_start(void)
 	 * a6xx_calc_ubwc_config, a6xx_set_ubwc_config for this GPU: highest bank bit 14, and the
 	 * rest as below); Mesa is told the same (darwin_gpu_parameter()).
 	 */
-	put(&adreno_core, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 1u << 11 | 1u << 4 | 1u << 1);
-	put(&adreno_core, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 1u << 1);
-	put(&adreno_core, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 4 | 1u << 1);
-	put(&adreno_core, "uche_mode_cntl", GPU_WORD(0x0e01), 1u << 21);
-	put(&adreno_core, "rbbm_nc_mode_cntl", GPU_WORD(0x0534), 1);
+	put(&adreno_core, "rb_nc_mode_cntl", GPU_WORD(0x8e08),
+	    adreno_is_a640() ? (1u << 4 | 2u << 1) : (1u << 11 | 1u << 4 | 1u << 1));
+	put(&adreno_core, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), adreno_is_a640() ? 2u << 1 : 1u << 1);
+	put(&adreno_core, "sp_nc_mode_cntl", GPU_WORD(0xae02), adreno_is_a640() ? 2u << 1 : (2u << 4 | 1u << 1));
+	put(&adreno_core, "uche_mode_cntl", GPU_WORD(0x0e01), adreno_is_a640() ? 2u << 21 : 1u << 21);
+	put(&adreno_core, "rbbm_nc_mode_cntl", GPU_WORD(0x0534), adreno_is_a640() ? 0 : 1);
 	put(&adreno_core, "rbbm_perfctr_cntl", RBBM_PERFCTR_CNTL, 1);
 	put(&adreno_core, "rbbm_interface_hang_int_cntl", RBBM_INTERFACE_HANG_INT_CNTL, 1u << 30 | (adreno_profile ? adreno_profile->hang_cycles : 0x1fffff));
-	put(&adreno_core, "uche_client_pf", UCHE_CLIENT_PF, 1u << 7 | 1);
+	put(&adreno_core, "uche_client_pf", UCHE_CLIENT_PF, adreno_is_a640() ? 1 : (1u << 7 | 1));
 	/* a6xx_start: A642 uses the A660 dual queue / almost-full configuration. */
 	if (adreno_profile != NULL && adreno_profile->uche_cmdq_config != 0) {
 		put(&adreno_core, "uche_cmdq_config", GPU_WORD(0x0e3c), adreno_profile->uche_cmdq_config);
@@ -355,8 +369,10 @@ adreno_step_core_start(void)
 	core_protect();
 	put(&adreno_core, "cp_chicken_dbg", CP_CHICKEN_DBG, 1);
 	put(&adreno_core, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 0);
-	put(&adreno_core, "cp_apriv_cntl", CP_APRIV_CNTL, 1u << 6 | 1u << 5 | 1u << 3 | 1u << 2 | 1u << 1);
-	put(&adreno_core, "rb_dbg_eco_cntl", RB_DBG_ECO_CNTL, 0x04100000);     /* Mesa's value for this GPU */
+	if (!adreno_is_a640()) {                /* (the 640 has no apriv control: Linux's a6xx_gpu.c has it for a650+) */
+		put(&adreno_core, "cp_apriv_cntl", CP_APRIV_CNTL, 1u << 6 | 1u << 5 | 1u << 3 | 1u << 2 | 1u << 1);
+	}
+	put(&adreno_core, "rb_dbg_eco_cntl", RB_DBG_ECO_CNTL, adreno_is_a640() ? 0 : 0x04100000); /* (Mesa's value for the 642L; 0 on the 640) */
 	/*
 	 * adreno_blind=1: the command processor is started with its microcode at an address where
 	 * nothing is. All it can do then is ask the SMMU for it, and the SMMU's record of the refusal
@@ -369,7 +385,9 @@ adreno_step_core_start(void)
 	get(&adreno_core, "cp_sqe_instr_base", CP_SQE_INSTR_BASE);
 	get(&adreno_core, "cp_rb_base", CP_RB_BASE);
 	get(&adreno_core, "cp_rb_cntl", CP_RB_CNTL);
-	get(&adreno_core, "cp_apriv_cntl", CP_APRIV_CNTL);
+	if (!adreno_is_a640()) {
+		get(&adreno_core, "cp_apriv_cntl", CP_APRIV_CNTL);
+	}
 	get(&adreno_core, "rbbm_status", RBBM_STATUS);
 
 	announce(blind ? "start the 3D core's command processor with its microcode nowhere" :

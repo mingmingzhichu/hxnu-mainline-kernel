@@ -6,9 +6,6 @@ name: build-hotdogb
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "pexpert/boards/hotdogb/**"
-      - ".github/workflows/build-hotdogb.yml"
 
 permissions:
   contents: read

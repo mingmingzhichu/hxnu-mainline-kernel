@@ -107,6 +107,14 @@ adreno_step_fuses(void)
 		return true;
 	}
 	announce("read the GPU's fuses in the error-corrected copy (0x784000), which Linux reads");
+	if (adreno_is_a640()) {
+		/* dt: qcom,gpu-speed-bin = <0x4130 0xe0000000 0x1d>: the word at corrected +0x130, bits 31:29 (3 bits);
+		 * the SM8150 has no gaming bin */
+		bin = get(&adreno_qfprom, "speed bin", QFPROM_CORRECTED + QFPROM_GPU_SPEED_BIN - 3) >> 29 & 7;
+		adreno_speed_bin = bin;
+		step_say("speed bin %u: %s\n", bin, adreno_profile == NULL ? "unknown" : adreno_profile->model);
+		return true;
+	}
 	bin = get8(&adreno_qfprom, "speed bin, low", QFPROM_CORRECTED + QFPROM_GPU_SPEED_BIN);
 	bin |= get8(&adreno_qfprom, "speed bin, high", QFPROM_CORRECTED + QFPROM_GPU_SPEED_BIN + 1) << 8;
 	bin = bin >> 5 & 0xff;
@@ -159,17 +167,21 @@ adreno_step_gpucc(void)
 	get(&adreno_gpucc, "pll1 multiplier", GPUCC_PLL1_MODE + 4);
 	get(&adreno_gpucc, "gmu_clk_src command", GPUCC_GMU_RCGR);
 	get(&adreno_gpucc, "gmu_clk_src source", GPUCC_GMU_RCGR + 4);
-	get(&adreno_gpucc, "hub_clk_src command", GPUCC_HUB_RCGR);
-	get(&adreno_gpucc, "hub_clk_src source", GPUCC_HUB_RCGR + 4);
+	if (!adreno_is_a640()) {                /* (the SM8150's gpucc has no hub or cb clocks) */
+		get(&adreno_gpucc, "hub_clk_src command", GPUCC_HUB_RCGR);
+		get(&adreno_gpucc, "hub_clk_src source", GPUCC_HUB_RCGR + 4);
+	}
 	get(&adreno_gpucc, "cxo_aon", GPUCC_CXO_AON_CBCR);
 	get(&adreno_gpucc, "gx_gmu", GPUCC_GX_GMU_CBCR);
 	get(&adreno_gpucc, "ahb", GPUCC_AHB_CBCR);
 	get(&adreno_gpucc, "cx_gmu", GPUCC_CX_GMU_CBCR);
 	get(&adreno_gpucc, "cxo", GPUCC_CXO_CBCR);
-	get(&adreno_gpucc, "cb", GPUCC_CB_CBCR);
-	get(&adreno_gpucc, "hub_aon", GPUCC_HUB_AON_CBCR);
-	get(&adreno_gpucc, "hub_cx_int", GPUCC_HUB_CX_INT_CBCR);
-	get(&adreno_gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR);
+	if (!adreno_is_a640()) {
+		get(&adreno_gpucc, "cb", GPUCC_CB_CBCR);
+		get(&adreno_gpucc, "hub_aon", GPUCC_HUB_AON_CBCR);
+		get(&adreno_gpucc, "hub_cx_int", GPUCC_HUB_CX_INT_CBCR);
+		get(&adreno_gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR);
+	}
 	return true;
 }
 
@@ -330,18 +342,18 @@ adreno_step_clocks(void)
 
 	announce("in the GPU's clock controller: the GMU's clock to 200 MHz, the hub's to 150 MHz");
 	if (!clock_source("gmu_clk_src", GPUCC_GMU_RCGR, RCG_GPLL0_DIV(3)) ||       /* 300 MHz / 1.5 */
-	    !clock_source("hub_clk_src", GPUCC_HUB_RCGR, RCG_GPLL0_DIV(4))) {       /* 300 MHz / 2 */
+	    (!adreno_is_a640() && !clock_source("hub_clk_src", GPUCC_HUB_RCGR, RCG_GPLL0_DIV(4)))) {     /* 300 MHz / 2 (no hub on SM8150) */
 		return false;
 	}
 
 	announce("in the GPU's clock controller: the clocks of the GMU and of the SMMU on");
-	if (!clock_on(&adreno_gpucc, "cb", GPUCC_CB_CBCR, false) ||
+	if ((!adreno_is_a640() && !clock_on(&adreno_gpucc, "cb", GPUCC_CB_CBCR, false)) ||
 	    !clock_on(&adreno_gpucc, "cxo", GPUCC_CXO_CBCR, true) ||
 	    !clock_on(&adreno_gpucc, "ahb", GPUCC_AHB_CBCR, false) ||
-	    !clock_on(&adreno_gpucc, "hub_aon", GPUCC_HUB_AON_CBCR, true) ||
-	    !clock_on(&adreno_gpucc, "hub_cx_int", GPUCC_HUB_CX_INT_CBCR, true) ||
+	    (!adreno_is_a640() && !clock_on(&adreno_gpucc, "hub_aon", GPUCC_HUB_AON_CBCR, true)) ||
+	    (!adreno_is_a640() && !clock_on(&adreno_gpucc, "hub_cx_int", GPUCC_HUB_CX_INT_CBCR, true)) ||
 	    !clock_on(&adreno_gpucc, "cx_gmu", GPUCC_CX_GMU_CBCR, true) ||
-	    !clock_on(&adreno_gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR, false)) {
+	    (!adreno_is_a640() && !clock_on(&adreno_gpucc, "smmu vote", GPUCC_SMMU_VOTE_CBCR, false))) {
 		return false;
 	}
 	return measure_clocks();
@@ -463,7 +475,7 @@ static bool gpucc_running(uint32_t cbcr);
 static bool
 measure_clocks(void)
 {
-	static const struct {
+	const struct {                  /* (not static: the selects differ for the 640) */
 		const char *name;
 		uint32_t select;
 	} clocks[] = {
@@ -475,8 +487,9 @@ measure_clocks(void)
 
 	if (adreno_profile != NULL && adreno_profile->gcc_debug_gpucc == 0) {
 		sleep_us(10);
-		if (gpucc_running(GPUCC_CX_GMU_CBCR) && gpucc_running(GPUCC_HUB_AON_CBCR) &&
-		    gpucc_running(GPUCC_HUB_CX_INT_CBCR) && (rd(adreno_gpucc.base + GPUCC_AHB_CBCR) & CBCR_ENABLE)) {
+		if (gpucc_running(GPUCC_CX_GMU_CBCR) &&
+		    (adreno_is_a640() || (gpucc_running(GPUCC_HUB_AON_CBCR) && gpucc_running(GPUCC_HUB_CX_INT_CBCR))) &&
+		    (rd(adreno_gpucc.base + GPUCC_AHB_CBCR) & CBCR_ENABLE)) {
 			step_say("no GCC GPUCC debug mux in board profile; CX GMU and hub clocks verified via CBCR\n");
 			return true;
 		}
@@ -496,6 +509,9 @@ measure_clocks(void)
 		return false;
 	}
 	for (unsigned i = 0; i < sizeof(clocks) / sizeof(clocks[0]); i++) {
+		if (adreno_is_a640() && i >= 1 && i <= 3) {
+			continue;                       /* the SM8150 has no hub or cb clocks (gpucc-sm8150.c) */
+		}
 		hz = adreno_measure_quietly(clocks[i].select);
 		if (hz == MEASURE_FAILED) {
 			step_say("measured: %s: the counter did not finish\n", clocks[i].name);
@@ -613,5 +629,8 @@ ahb_running(void)
 bool
 adreno_gmu_clocks_run(void)
 {
+	if (adreno_is_a640()) {
+		return gpucc_running(GPUCC_CX_GMU_CBCR) && ahb_running();
+	}
 	return gpucc_running(GPUCC_CX_GMU_CBCR) && gpucc_running(GPUCC_HUB_AON_CBCR) && ahb_running();
 }

@@ -116,12 +116,14 @@ darwin_gpu_parameter(uint32_t which, uint64_t *value)
 	if (adreno_profile == NULL) { return false; }
 	switch (which) {
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
-	case 0x06:                              /* GMEM_BASE */
 	case 0x08:                              /* PP_PGTABLE */
 	case 0x09:                              /* FAULTS */
 	case 0x0a:                              /* SUSPENDS */
 	case 0x11:                              /* RAYTRACING */
 		*value = 0;
+		return true;
+	case 0x06:                              /* GMEM_BASE: on the 640 the 1 MB UCHE window at 0x100000 */
+		*value = adreno_is_a640() ? 0x100000 : 0;
 		return true;
 	case 0x02:                              /* GMEM_SIZE */
 		*value = adreno_profile->gmem_bytes;
@@ -145,7 +147,7 @@ darwin_gpu_parameter(uint32_t which, uint64_t *value)
 		*value = 6;
 		return true;
 	case 0x13:                              /* MACROTILE_MODE */
-		*value = 1;
+		*value = adreno_is_a640() ? 0 : 1;
 		return true;
 	case 0x0e:                              /* VA_START */
 	case 0x0f:                              /* VA_SIZE */

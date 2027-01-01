@@ -230,6 +230,7 @@ static bool(*const steps[])(void) = {
  * has none is put down as -273.0.
  */
 static struct block tsens = { "tsens1", 0, 0x200 };                     /* soc: adreno { } tsens; 0: none to read */
+static struct block tsens0 = { "tsens0", 0, 0x200 };                    /* the 640's GPU sensors: TSENS0/15 and TSENS1/11 */
 #define TSENS_STATUS(sensor)    (0xa0 + 4 * (sensor))
 #define TSENS_VALID             (1u << 21)
 
@@ -243,9 +244,32 @@ darwin_adreno_minute(void)
 	}
 	need(&tsens);
 	for (unsigned i = 0; i < 2; i++) {
+		vm_offset_t base = tsens.base;
+		unsigned sensor = 1 + i;
+
+		if (adreno_is_a640()) {
+			/* the stock DT / Linux: the GPU's sensors are TSENS0/15 and TSENS1/11. The SoC file's thermal { }
+			 * names both TSENS controllers; the first one comes from the board's table, not from a constant. */
+			if (i == 0) {
+				const struct darwin_board *board = darwin_board();
+
+				if (tsens0.phys == 0 && board != NULL && board->thermal.tsens[0] != 0) {
+					tsens0.phys = board->thermal.tsens[0];
+				}
+				if (tsens0.phys == 0 || tsens0.phys == tsens.phys) {
+					tenths[i] = -2730;
+					continue;
+				}
+				need(&tsens0);
+				base = tsens0.base;
+				sensor = 15;
+			} else {
+				sensor = 11;
+			}
+		}
 		tenths[i] = -2730;
 		for (unsigned again = 0; again < 16 && tenths[i] == -2730; again++) {
-			uint32_t status = rd(tsens.base + TSENS_STATUS(1 + i));
+			uint32_t status = rd(base + TSENS_STATUS(sensor));
 
 			if (status & TSENS_VALID) {
 				tenths[i] = (int32_t)(status << 20) >> 20;
@@ -268,7 +292,9 @@ darwin_adreno_minute(void)
 static bool
 start_by_itself(void)
 {
-	static const char *const files[] = { "a660_gmu.bin", "a660_sqe.fw", "a660_zap.mdt", "a660_zap.b02" };
+	const char *const files[] = { adreno_is_a640() ? "a640_gmu.bin" : "a660_gmu.bin",
+		adreno_is_a640() ? "a630_sqe.fw" : "a660_sqe.fw", adreno_is_a640() ? "a640_zap.mdt" : "a660_zap.mdt",
+		adreno_is_a640() ? "a640_zap.b02" : "a660_zap.b02" };
 	/* where the steps read it from: the profile's firmware directory (gpu { } firmware) */
 	const char *directory = adreno_profile ? adreno_profile->firmware_directory : "fw";
 	const char *missing = NULL;
@@ -348,6 +374,11 @@ darwin_adreno_init(void)
 		printf("adreno: disabled: the SoC file does not say where the GPU's blocks are (adreno { }, clocks { }, rpmh { })\n");
 		adreno_profile = NULL;
 		return;
+	}
+	if (adreno_is_a640()) {
+		/* The SM8150's GPU SMMU (MMU-500, 8 pages of 4K registers either side): 0x10000 of registers, half of the
+		 * 0x20000 window the stock DT gives kgsl-iommu; its IDR1 names 8 pages and adreno_smmu_layout checks this. */
+		adreno_smmu.size = 0x10000;
 	}
 	if (adreno_profile->zap_memory == 0) {
 		printf("adreno: disabled: nothing says which memory this phone keeps for the zap shader (gpu { } zap-memory); the system "

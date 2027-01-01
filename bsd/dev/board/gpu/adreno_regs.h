@@ -7,7 +7,9 @@
 
 /* ---- the global clock controller (gcc-sc7280.c), as far as the GPU hangs on it ---- */
 
-#define GCC_PLL_VOTE            0x52000         /* bit 15: gcc_gpu_gpll0_clk_src (600 MHz), bit 16: ..._div_clk_src (300 MHz) */
+#define GCC_PLL_VOTE            (adreno_is_a640() ? 0x52004u : 0x52000u)
+                                        /* bit 15: gcc_gpu_gpll0_clk_src (600 MHz), bit 16: ..._div_clk_src (300 MHz)
+                                         * (the SM8150's gcc-sm8150.c puts both at 0x52004) */
 #define GCC_PLL_VOTE_GPU_DIV    (1u << 16)
 #define GCC_GPU_CFG_AHB_CBCR    0x71004
 #define GCC_GPU_MEMNOC_GFX_CBCR 0x7100c
@@ -34,7 +36,8 @@
 #define GPUCC_HUB_RCGR          0x117c          /* gpu_cc_hub_clk_src */
 #define GPUCC_HUB_CX_INT_CBCR   0x1204          /* gpu_cc_hub_cx_int_clk */
 #define GPUCC_CX_HW_CTRL        0x1540          /* dt: gpu_cx_hw_ctrl: bit 31 is where the vendor's driver sees CX come on */
-#define GPUCC_GX_DOMAIN_MISC    0x158c          /* dt: gpu_gx_domain_addr */
+#define GPUCC_GX_DOMAIN_MISC    (adreno_is_a640() ? 0x1508u : 0x158cu) /* dt: gpu_gx_domain_addr (the SM8150's
+                                         * gpucc-sm8150.c: clamp_io 0x1508) */
 #define GPUCC_SMMU_VOTE_CBCR    0x5000          /* gpu_cc_hlos1_vote_gpu_smmu_clk: our vote for the SMMU's clock */
 
 #define GDSC_SW_COLLAPSE        (1u << 0)       /* a power switch's control register (gdsc.c): off, by software */
@@ -53,7 +56,9 @@
 #define GCC_DEBUG_MUX_GPUCC     (adreno_profile ? adreno_profile->gcc_debug_gpucc : 0x146)
 #define GCC_DEBUG_DIV           0x62004         /* [3:0] divider - 1; both controllers divide by 2 */
 #define GCC_DEBUG_CBCR          0x62008
-#define GCC_XO_DIV4_CBCR        0x6200c         /* the counter's time base: the crystal / 4, 4.8 MHz */
+#define GCC_XO_DIV4_CBCR        (adreno_is_a640() ? 0x43008u : 0x6200cu)
+                                        /* the counter's time base: the crystal / 4, 4.8 MHz
+                                         * (gcc-sm8150.c has it at 0x43008, not 0x6200c) */
 #define GCC_MEASURE_CTL         0x62038         /* [19:0] how many ticks of the time base to count for */
 #define MEASURE_RUN             (1u << 20)
 #define MEASURE_CLEAR           (1u << 21)
@@ -65,12 +70,13 @@
 #define GPUCC_DEBUG_DIV         0x10fc
 #define GPUCC_DEBUG_CBCR        0x1100
 #define GPUCC_DEBUG_MUX         0x1568          /* [7:0] which of the GPU's clocks */
-#define GPUCC_DEBUG_CXO_AON     0x0b
-#define GPUCC_DEBUG_GX_GFX3D    0x0d            /* the 3D core's own clock */
-#define GPUCC_DEBUG_GX_GMU      0x11
-#define GPUCC_DEBUG_AHB         0x12
-#define GPUCC_DEBUG_CX_GMU      0x1a
-#define GPUCC_DEBUG_CXO         0x1b
+#define GPUCC_DEBUG_CXO_AON     (adreno_is_a640() ? 0x0au : 0x0bu)
+#define GPUCC_DEBUG_GX_GFX3D    (adreno_is_a640() ? 0x0bu : 0x0du)     /* the 3D core's own clock */
+#define GPUCC_DEBUG_GX_GMU      (adreno_is_a640() ? 0x0fu : 0x11u)
+#define GPUCC_DEBUG_AHB         (adreno_is_a640() ? 0x10u : 0x12u)
+#define GPUCC_DEBUG_CX_GMU      (adreno_is_a640() ? 0x18u : 0x1au)
+#define GPUCC_DEBUG_CXO         (adreno_is_a640() ? 0x19u : 0x1bu)
+                                        /* (a 640: debugcc-sm8150.c: cx_gmu 0x18, gx_gmu 0x0f, ahb 0x10, cxo 0x19) */
 #define GPUCC_DEBUG_HUB_CX_INT  0x1c
 #define GPUCC_DEBUG_CB          0x26
 #define GPUCC_DEBUG_HUB_AON     0x27
@@ -141,6 +147,7 @@
 #define RSCC_SEQ_BUSY_DRV0      (4 * 0x101)
 #define RSCC_SEQ_MEM_0_DRV0     (4 * 0x180)
 #define RSCC_SEQUENCE_FIRST     0xeaaae5a0u     /* the first word of the sequence step 16 puts there */
+#define RSCC_SEQUENCE_FIRST_640 0xa7a506a0u     /* ... and of the 640's program (a6xx_gmu.c) */
 #define RSCC_TCS0_DRV0_STATUS   (4 * 0x346)
 #define RSCC_ASLEEP             (1u << 16)      /* of rsc_status0: handed over to the always-on sequencer */
 #define RSCC_DRV_CONFIG         0x00c

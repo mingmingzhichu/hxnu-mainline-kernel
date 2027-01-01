@@ -166,7 +166,8 @@ adreno_step_gmu_memory(void)
  * message protocol ("HFI").
  */
 #define GMU_ITCM_ADDRESS        0x00000000u
-#define GMU_DTCM_ADDRESS        0x10004000u     /* a6xx_gmu_fw_load: the 650 family's */
+#define GMU_DTCM_ADDRESS        (adreno_is_a640() ? 0x00040000u : 0x10004000u)
+                                        /* a6xx_gmu_fw_load: 0x40000 on the 640, the 650 family's above */
 #define GMU_TCM_SIZE            0x4000u
 #define GMU_LOG_ADDRESS         0x60002000u     /* after the two pages the firmware asks for at 0x60000000 */
 #define GMU_LOG_SIZE            0x4000u
@@ -192,23 +193,50 @@ in_tcm(uint32_t address)
 	return address - GMU_ITCM_ADDRESS < GMU_TCM_SIZE || address - GMU_DTCM_ADDRESS < GMU_TCM_SIZE;
 }
 
+/* Read one block's header; false if the file ends in it or it is malformed. */
+static bool
+gmu_block_read(uint64_t *at, struct gmu_firmware_block *block)
+{
+	if (*at > gmu_firmware_size || gmu_firmware_size - *at < sizeof(*block)) {
+		return false;
+	}
+	memcpy(block, gmu_firmware + *at, sizeof(*block));
+	if ((block->size & 3u) || block->size > gmu_firmware_size - *at - sizeof(*block) ||
+	    (uint64_t)block->address + block->size > 0x100000000ull) {
+		return false;
+	}
+	*at += sizeof(*block) + block->size;
+	return true;
+}
+
 bool
 adreno_step_gmu_space(void)
 {
 	if (!adreno_cx_ready()) {
 		return false;
 	}
-	announce("find the GMU's firmware, fw/a660_gmu.bin, in the small image, and make the memory it asks for");
-	gmu_firmware = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw", "a660_gmu.bin", &gmu_firmware_size);
+	announce("find the GMU's firmware, fw/a640_gmu.bin or fw/a660_gmu.bin, in the small image, and make the memory it "
+	    "asks for");
+	gmu_firmware = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw",
+	    adreno_is_a640() ? "a640_gmu.bin" : "a660_gmu.bin", &gmu_firmware_size);
 	if (gmu_firmware == NULL) {
 		return false;
 	}
-	for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
+	if (adreno_is_a640()) {
+		/*
+		 * The 640's firmware predates the allocation metadata (no block type 1): the two cache VMA blocks
+		 * and the page at 0x60000000 are fixed by its ABI (Linux's a6xx_gmu_gfx_rail/cache setup).
+		 */
+		if (!adreno_block_new(&adreno_gmu_space, &gmu_blocks[gmu_block_count++], 0x4000, 0x3c000, PTE_GMU) ||
+		    !adreno_block_new(&adreno_gmu_space, &gmu_blocks[gmu_block_count++], 0x44000, 0x3c000, PTE_GMU) ||
+		    !adreno_block_new(&adreno_gmu_space, &gmu_blocks[gmu_block_count++], 0x60000000, 0x1000, PTE_GMU)) {
+			return false;
+		}
+	}
+	for (uint64_t at = 0; at < gmu_firmware_size;) {
 		struct gmu_firmware_block block;
 
-		memcpy(&block, gmu_firmware + at, sizeof(block));
-		at += sizeof(block) + block.size;
-		if (at > gmu_firmware_size) {
+		if (!gmu_block_read(&at, &block)) {
 			step_say("the file ends inside a block\n");
 			return false;
 		}
@@ -251,12 +279,14 @@ adreno_step_gmu_firmware(void)
 	    "+ 0x3000 and + 0x7000), the rest into the memory just made");
 	put(&adreno_gmu, "cm3_sysreset", GMU_CM3_SYSRESET, 1);
 	for (int pass = 0; pass < 2; pass++) {
-		for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
+		for (uint64_t at = 0; at < gmu_firmware_size;) {
 			struct gmu_firmware_block block;
 			const uint8_t *data = gmu_firmware + at + sizeof(block);
 
-			memcpy(&block, gmu_firmware + at, sizeof(block));
-			at += sizeof(block) + block.size;
+			if (!gmu_block_read(&at, &block)) {
+				step_say("the file ends inside a block\n");
+				return false;
+			}
 			if (block.size == 0) {
 				continue;
 			}
@@ -324,6 +354,17 @@ struct hfi_table {
 
 static volatile struct hfi_table *hfi;  /* the uncached view */
 
+#define GMU_STARTED_640         0xbabefaceu     /* the 640's firmware answers with the old success word itself */
+
+/* The 640's firmware answers its start with the old word itself (0xbabeface), not the A650+ version mask. */
+static bool
+gmu_has_failed(uint32_t result)
+{
+	return adreno_is_a640() ? result != GMU_STARTED_640 : (result & GMU_FAILED) != 0;
+}
+
+static bool adreno_program_sequencers(void);
+
 /*
  * Everything the vendor's driver writes before it lets the processor go (a6xx_gmu_register_config,
  * a6xx_gmu_power_config), in its order; then out of reset (a6xx_gmu_device_start).
@@ -362,8 +403,12 @@ adreno_step_gmu_start(void)
 	/*
 	 * Our own leaving (gpu_block_stop) hands the GMU's RPMh channel to the always-on sequencer, and
 	 * until it is taken back nothing the GMU asks of RPMh gets there: the vendor's
-	 * a6xx_rscc_wakeup_sequence, before the firmware starts.
+	 * a6xx_rscc_wakeup_sequence, before the firmware starts. The 640's PDC/RSC programs come first
+	 * and from us (a6xx_load_pdc_ucode with the host supplying the sequence: a650+ let the AOP do it).
 	 */
+	if (adreno_is_a640() && !adreno_program_sequencers()) {
+		return false;
+	}
 	rscc_show();
 	if (rd(adreno_rscc.base + RSCC_RSC_STATUS0_DRV0) & RSCC_ASLEEP) {
 		put(&adreno_gmu, "rscc_control_req", GMU_RSCC_CONTROL_REQ, 2);
@@ -376,8 +421,10 @@ adreno_step_gmu_start(void)
 		get(&adreno_rscc, "seq_busy_drv0", RSCC_SEQ_BUSY_DRV0);
 	}
 	adreno_is.rsc_awake = true;
-	put(&adreno_gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
-	put(&adreno_gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	if (!adreno_is_a640()) {                /* (the SM8150's GMU has no fault-after-alarm interface) */
+		put(&adreno_gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
+		put(&adreno_gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	}
 	put(&adreno_gmu, "general_7", GMU_GENERAL_7, 1);
 	put(&adreno_gmu, "cm3_fw_init_result", GMU_CM3_FW_INIT_RESULT, 0);
 	put(&adreno_gmu, "cm3_boot_config", GMU_CM3_BOOT_CONFIG, 2);
@@ -398,19 +445,29 @@ adreno_step_gmu_start(void)
 
 	adreno_is.gmu_running = true;
 	put(&adreno_gmu, "cm3_sysreset", GMU_CM3_SYSRESET, 0);
-	for (int i = 0; i < 5000 && (result & GMU_STARTED_MASK) != GMU_STARTED && !(result & GMU_FAILED); i++) {
-		sleep_us(100);
-		result = rd(adreno_gmu.base + GMU_CM3_FW_INIT_RESULT);
+	{
+		uint32_t started_mask = adreno_is_a640() ? ~0u : GMU_STARTED_MASK;
+		uint32_t started = adreno_is_a640() ? GMU_STARTED_640 : GMU_STARTED;
+
+		/* (the 640's firmware writes working values to fw_init_result while it starts: wait for the word, not for a failure) */
+		for (int i = 0; i < 5000 && (result & started_mask) != started && (adreno_is_a640() || !(result & GMU_FAILED)); i++) {
+			sleep_us(100);
+			result = rd(adreno_gmu.base + GMU_CM3_FW_INIT_RESULT);
+		}
+		if (adreno_space_faulted(&adreno_gmu_space) || (result & started_mask) != started) {
+			get(&adreno_gmu, "cm3_fw_init_result", GMU_CM3_FW_INIT_RESULT);
+			get(&adreno_gmu, "gmu2host_intr_info", GMU_GMU2HOST_INTR_INFO);
+			get(&adreno_gmu, "ao_host_interrupt_status", GMU_AO_HOST_INTERRUPT_STATUS);
+			get(&adreno_gmu, "hfi_ctrl_status", GMU_HFI_CTRL_STATUS);
+			step_say("the GMU's firmware does not come up\n");
+			gmu_post_mortem();
+			return false;
+		}
 	}
 	get(&adreno_gmu, "cm3_fw_init_result", GMU_CM3_FW_INIT_RESULT);
 	get(&adreno_gmu, "gmu2host_intr_info", GMU_GMU2HOST_INTR_INFO);
 	get(&adreno_gmu, "ao_host_interrupt_status", GMU_AO_HOST_INTERRUPT_STATUS);
 	get(&adreno_gmu, "hfi_ctrl_status", GMU_HFI_CTRL_STATUS);
-	if (adreno_space_faulted(&adreno_gmu_space) || (result & GMU_STARTED_MASK) != GMU_STARTED) {
-		step_say("the GMU's firmware does not come up\n");
-		gmu_post_mortem();
-		return false;
-	}
 	step_say("THE GMU'S FIRMWARE RUNS\n");
 	return true;
 }
@@ -426,13 +483,58 @@ adreno_step_gmu_start(void)
  */
 struct block adreno_pdc = { "pdc", 0, 0x10000 };        /* soc: adreno { } pdc (dt: qcom,gmu "kgsl_gmu_pdc_cfg") */
 
-bool
-adreno_step_gmu_queues(void)
+static uint32_t
+rscc_sequence_first(void)
 {
-	static const uint32_t program[5] = { RSCC_SEQUENCE_FIRST, 0xe1a1ebab, 0xa2e0a581, 0xecac82e2, 0x0020edad };
+	return adreno_is_a640() ? RSCC_SEQUENCE_FIRST_640 : RSCC_SEQUENCE_FIRST;
+}
 
-	if (!adreno_cx_ready() || !adreno_is.gmu_running) {
+/*
+ * The PDC/RSC programs: the A640's are supplied by the host (its program below and the PDC sequencer
+ * memory at 0xb490000 = pdc + 0x200000; a650+ leave it to the always-on processor and only need the
+ * two enabling registers and the GMU's little RSC program). Called for the A640 before the GMU start
+ * (step 15), for the A660 here after the firmware has started.
+ */
+static bool
+adreno_program_sequencers(void)
+{
+	const uint32_t program[5] = {
+		adreno_is_a640() ? 0xa7a506a0u : 0xeaaae5a0u, adreno_is_a640() ? 0xa1e6a6e7u : 0xe1a1ebabu,
+		adreno_is_a640() ? 0xa2e081e1u : 0xa2e0a581u, adreno_is_a640() ? 0xe9a982e2u : 0xecac82e2u,
+		adreno_is_a640() ? 0x0020e8a8u : 0x0020edadu,
+	};
+	uint32_t hidden = adreno_is_a640() ? 0x80000000u : 0x80000021u;
+
+	if (!adreno_cx_ready()) {
 		return false;
+	}
+	if (adreno_is_a640()) {
+		static const uint32_t sequence[5] = { 0xfebea1e1, 0xa5a4a3a2, 0x8382a6e0, 0xbce3e284, 0x002081fc };
+		static struct block pdc_seq = { "pdc_seq", 0, 0x10000 };
+		uint32_t address[3] = { adreno_rpmh_resource("mx.lvl", NULL, NULL),
+			adreno_rpmh_resource("cx.lvl", NULL, NULL), adreno_rpmh_resource("xo.lvl", NULL, NULL) };
+
+		if (!address[0] || !address[1] || !address[2]) {
+			step_say("PDC is missing RPMh mx/cx/xo resources\n");
+			return false;
+		}
+		pdc_seq.phys = adreno_pdc.phys + 0x200000;
+		for (unsigned i = 0; i < 5; i++) {
+			put(&pdc_seq, "sequence", 4 * i, sequence[i]);
+		}
+		for (unsigned t = 0; t < 2; t++) {
+			uint32_t control = 4 * (t ? 0x15d6u : 0x1572u);
+			const uint32_t data[2][3] = { { 1, 0, 0 }, { 2, 3, 3 } };
+
+			put(&adreno_pdc, "TCS control", control, 0);
+			put(&adreno_pdc, "TCS enable", control + 4, 7);
+			put(&adreno_pdc, "TCS wait", control + 8, 0);
+			for (unsigned i = 0; i < 3; i++) {
+				put(&adreno_pdc, "TCS msgid", control + 12 + 16 * i, 0x10108);
+				put(&adreno_pdc, "TCS address", control + 16 + 16 * i, address[i]);
+				put(&adreno_pdc, "TCS data", control + 20 + 16 * i, data[t][i]);
+			}
+		}
 	}
 	announce("enable the GPU's part of the always-on sequencer (pdc: a part of the SoC not "
 	    "touched before)");
@@ -444,8 +546,8 @@ adreno_step_gmu_queues(void)
 
 	announce("give the GMU's RPMh channel its sleep and wake program (rscc), unless it has it");
 	if (get(&adreno_rscc, "seq_mem_0_drv0", RSCC_SEQ_MEM_0_DRV0) == program[0] &&
-	    get(&adreno_rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4) == 0x80000021) {
-		goto programmed;
+	    get(&adreno_rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4) == hidden) {
+		return true;
 	}
 	put(&adreno_rscc, "rsc_status0_drv0", RSCC_RSC_STATUS0_DRV0, 1u << 24);
 	put(&adreno_rscc, "pdc_slave_id_drv0", RSCC_PDC_SLAVE_ID_DRV0, 1);
@@ -453,7 +555,7 @@ adreno_step_gmu_queues(void)
 	put(&adreno_rscc, "hidden_tcs_cmd0_addr", RSCC_HIDDEN_TCS_CMD0_ADDR, 0);
 	put(&adreno_rscc, "hidden_tcs_cmd1_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 2, 0);
 	put(&adreno_rscc, "hidden_tcs_cmd1_addr", RSCC_HIDDEN_TCS_CMD0_ADDR + 4 * 2, 0);
-	put(&adreno_rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4, 0x80000021);    /* a650 and later */
+	put(&adreno_rscc, "hidden_tcs_cmd2_data", RSCC_HIDDEN_TCS_CMD0_DATA + 4 * 4, hidden);  /* a640 0x80000000; a650+ 0x80000021 */
 	put(&adreno_rscc, "hidden_tcs_cmd2_addr", RSCC_HIDDEN_TCS_CMD0_ADDR + 4 * 4, 0);
 	put(&adreno_rscc, "override_start_addr", RSCC_OVERRIDE_START_ADDR, 0);
 	put(&adreno_rscc, "pdc_seq_start_addr", RSCC_PDC_SEQ_START_ADDR, 0x4520);
@@ -463,8 +565,15 @@ adreno_step_gmu_queues(void)
 		put(&adreno_rscc, "seq_mem_drv0", RSCC_SEQ_MEM_0_DRV0 + 4 * i, program[i]);
 	}
 	get(&adreno_rscc, "seq_mem_0_drv0", RSCC_SEQ_MEM_0_DRV0);
+	return true;
+}
 
-programmed:
+bool
+adreno_step_gmu_queues(void)
+{
+	if (!adreno_cx_ready() || !adreno_is.gmu_running || (!adreno_is_a640() && !adreno_program_sequencers())) {
+		return false;
+	}
 	announce("ask the GMU to start its message queues");
 	put(&adreno_gmu, "hfi_ctrl_init", GMU_HFI_CTRL_INIT, 1);
 	if (!wait_for(&adreno_gmu, GMU_HFI_CTRL_STATUS, 1, 1, 500)) {
@@ -605,7 +714,7 @@ gmu_post_mortem(void)
 		    log[4 * i + 9], log[4 * i + 10], log[4 * i + 11], log[4 * i + 12], log[4 * i + 13], log[4 * i + 14],
 		    log[4 * i + 15]);
 	}
-	for (uint32_t i = 0; i < 24; i += 8) {
+	for (uint32_t i = 0; !adreno_is_a640() && i < 24; i += 8) {
 		step_say("the GMU's state +%#x: %x %x %x %x %x %x %x %x\n", 4 * i, gmu_data(GMU_STATE_ADDRESS + 4 * i),
 		    gmu_data(GMU_STATE_ADDRESS + 4 * i + 4), gmu_data(GMU_STATE_ADDRESS + 4 * i + 8),
 		    gmu_data(GMU_STATE_ADDRESS + 4 * i + 12), gmu_data(GMU_STATE_ADDRESS + 4 * i + 16),
@@ -653,7 +762,7 @@ adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words
 			wr(adreno_gmu.base + GMU_GMU2HOST_INTR_CLR, 1);
 			answered = hfi_receive(1, number, &verdict);
 		}
-		if (rd(adreno_gmu.base + GMU_CM3_FW_INIT_RESULT) & GMU_FAILED) {
+		if (gmu_has_failed(rd(adreno_gmu.base + GMU_CM3_FW_INIT_RESULT))) {
 			break;
 		}
 	}
@@ -806,8 +915,16 @@ adreno_step_core_power(void)
 	if (!adreno_hfi_send("\"start\"", HFI_START, start, 1)) {
 		return false;
 	}
-	step_say("measured: the 3D core's clock runs at %u Hz (%u MHz was asked for), the GMU's in it at %u Hz\n",
-	    adreno_measure_quietly(GPUCC_DEBUG_GX_GFX3D), adreno_core_khz / 1000, adreno_measure_quietly(GPUCC_DEBUG_GX_GMU));
+	{
+		uint32_t measured = adreno_measure_quietly(GPUCC_DEBUG_GX_GFX3D);
+
+		step_say("measured: the 3D core's clock runs at %u Hz (%u MHz was asked for), the GMU's in it at %u Hz\n",
+		    measured, adreno_core_khz / 1000, adreno_measure_quietly(GPUCC_DEBUG_GX_GMU));
+		if (adreno_is_a640() && (measured < adreno_core_khz * 990u || measured > adreno_core_khz * 1010u)) {
+			step_say("the requested clock did not take effect (3D core clock measured, as the 640 reference does)\n");
+			return false;
+		}
+	}
 
 	announce("read registers of the 3D core itself: the first time it has power");
 	get(&adreno_core, "rbbm_status", RBBM_STATUS);
@@ -843,7 +960,7 @@ gx_off(void)
 void
 adreno_gmu_rpmh_sleep(void)
 {
-	if (rd(adreno_rscc.base + RSCC_SEQ_MEM_0_DRV0) != RSCC_SEQUENCE_FIRST) {
+	if (rd(adreno_rscc.base + RSCC_SEQ_MEM_0_DRV0) != rscc_sequence_first()) {
 		return;
 	}
 	put(&adreno_gmu, "rscc_control_req", GMU_RSCC_CONTROL_REQ, 1);

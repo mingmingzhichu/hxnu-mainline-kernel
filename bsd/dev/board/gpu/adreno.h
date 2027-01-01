@@ -39,6 +39,17 @@ extern const struct adreno_board_profile *adreno_profile;
 extern bool adreno_quiet;               /* repeating accesses that have been announced and seen to work: say nothing */
 
 /*
+ * An Adreno 640 (SM8150 family: chip 0x06040001) differs from the A660 family this driver was written for in the
+ * places marked below; reference: the mainline SM8150 driver (a6xx_gmu.c, a6xx_gpu.c, gpucc-sm8150.c, debugcc-sdmshrike.c)
+ * and the old single-file port that ran this phone (devices/hotdogb/hakios/gpu_a640.patch).
+ */
+static inline bool
+adreno_is_a640(void)
+{
+	return adreno_profile != NULL && adreno_profile->chip_id == 0x06040001u;
+}
+
+/*
  * The kernel's log reaches the loader when a run is over, and a run that ends in a reset
  * without a word leaves none. The loader also reads a log of the kernel's from another core
  * while it runs (loader_return.c; bench keeps it with BENCH_FOLLOW): every line said here goes there

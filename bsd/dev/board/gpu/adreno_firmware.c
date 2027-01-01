@@ -142,7 +142,8 @@ zap_header(uint64_t *phys)
 	uint64_t size = 0;
 	uint32_t segments, hashes;
 
-	header = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw", "a660_zap.mdt", &size);
+	header = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw",
+	    adreno_is_a640() ? "a640_zap.mdt" : "a660_zap.mdt", &size);
 	if (header == NULL) {
 		return false;
 	}
@@ -241,10 +242,13 @@ adreno_step_zap_load(void)
 	if (!adreno_cx_ready() || !adreno_is.core_on) {
 		return false;
 	}
-	announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
-	step_say("%s\n", adreno_zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :
-	    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");
-	segment = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw", "a660_zap.b02", &size);
+	if (!adreno_is_a640()) {        /* the 640 loads as Linux does: no shutdown first (raphael: PAS_SHUTDOWN with none hung) */
+		announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
+		step_say("%s\n", adreno_zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :
+		    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");
+	}
+	segment = adreno_image_file(adreno_profile ? adreno_profile->firmware_directory : "fw",
+	    adreno_is_a640() ? "a640_zap.b02" : "a660_zap.b02", &size);
 	if (segment == NULL || size == 0 || size > 0x1000) {
 		return false;
 	}
