@@ -106,6 +106,8 @@ jobs:
   # host build with its darwin patches.
   metal-seed:
     name: Metal stage-cache seed (host sweep)
+    # (the kernel first: one macOS runner at a time, and the kernel is what the phone waits for)
+    needs: kernel
     runs-on: macos-15
     timeout-minutes: 180
     env:
