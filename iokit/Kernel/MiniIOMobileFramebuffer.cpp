@@ -11,6 +11,7 @@
  */
 
 #include "MiniIOMobileFramebuffer.h"
+#include <kern/sched_prim.h>
 #if DARWIN_GSI
 #include "../../osfmk/gsi/gsi_gpu.h"
 extern "C" uint32_t gsi_display_frame(void);
@@ -24,6 +25,7 @@ extern "C" void darwin_gsi_gpu_init(void);
 extern "C" uint32_t gsi_display_gpu(uint32_t surface);
 extern "C" int gsi_display_gpu_ok(void);
 #endif
+extern "C" uint32_t darwin_surface_drawn;       /* BoardGPUSubmit.cpp: rung when a surface is named by a submission */
 
 /* darwin: once user space owns the console the kernel's IOLog reaches no log we can read: say it in the loader's */
 #define IOLog(...) darwin_tl(__VA_ARGS__)
@@ -239,9 +241,19 @@ static TUNABLE(uint32_t, gFps, "fb_fps", 1);
  * drawn into.
  */
 static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
+/*
+ * fb_tear: 0 leave the firmware's tearcheck, 1 turn it off, 2 (the default, on SM8150's DPU 5) program it the way SDE
+ * does: SYNC_CONFIG_HEIGHT 0xfff0, init/start = panel height, rd_ptr_irq height + 1, thresholds 4/4, wrcount
+ * height + 5, the block restarted.  fb_autorefresh: 0 (the default) turns the interface's autorefresh word off so
+ * every frame is started by CTL_START alone; N keeps it enabled with a frame count of N; 0xffffffff leaves it as the
+ * firmware left it
+ */
+static TUNABLE(uint32_t, gTear, "fb_tear", 2);
+static TUNABLE(uint32_t, gAutoRefresh, "fb_autorefresh", 0);
 #define FLIP_NONE               (~0u)
 #define SSPP_SRC0_ADDR          0x14
 #define CTL_FLUSH               0x18
+#define CTL_START               0x1c                   /* (dpu_hw_ctl.c: writing 1 starts the control path: a command-mode frame goes out on it) */
 #define INTF_INTR_STATUS        0x1c4                   /* (DPU 7's interface interrupts, dpu_hw_interrupts.c: bit 0 an underrun) */
 /* the pipe's fetch and its scaler (dpu_hw_sspp.c, dpu_hw_util.c: QSEED3, whose layout QSEED3LITE keeps; the device tree's
  * qcom,sde-sspp-qseed-off 0xa00, version 0x3000 as the pipe answers) */
@@ -284,6 +296,29 @@ static TUNABLE(uint32_t, gPlanes, "fb_planes", 1);
 #define INTF_INTR_CLEAR         0x1c8
 #define CTL_INTF_FLUSH          0x110
 #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
+/*
+ * SM8150's DPU is version 5: its interfaces sit 0x800 apart from 0x6b000 in the display block (hotdogb's intf1
+ * 0xae6b800), not where DPU 7 puts them (0x1000 apart from 0x34000). The control path of DPU 5 (sde_hw_ctl.c,
+ * SDE_CTL_ACTIVE_CFG) flushes through CTL_FLUSH's group bit 31 INTF_IDX with the per-block bit in CTL_INTF_FLUSH
+ * -- the same word as DPU 7's -- but starts a command-mode frame with CTL_START, and has no DPU 7 interrupt words.
+ */
+static inline bool
+intfIsDpu7(uint32_t intf)
+{
+	const uint32_t off = intf & 0xfffff;
+
+	return off >= 0x34000 && off < 0x40000;
+}
+
+static inline bool
+intfIsDpu5(uint32_t intf)
+{
+	const uint32_t off = intf & 0xfffff;
+
+	return off >= 0x6b000 && off < 0x6d000;
+}
+
+static bool gDpu5Start;                         /* the board's interface is DPU 5's: CTL_START sends the frame */
 static IOMobileFramebuffer * gFlipping;         /* the one that flips, for darwin_display_quiesce() */
 
 uint64_t
@@ -378,7 +413,26 @@ scanObserve(void)
 	gPanel.start = now - (uint64_t) line * gPanel.line_ticks;
 	gPanel.frame = frame;
 	if (frame - gPanel.ref_frame >= 240) {   /* four seconds and more: the period, to a part in 10^5 */
-		gPanel.period = (gPanel.start - gPanel.ref_start) / (frame - gPanel.ref_frame);
+		uint64_t period = (gPanel.start - gPanel.ref_start) / (frame - gPanel.ref_frame), ns;
+
+		absolutetime_to_nanoseconds(period, &ns);
+		/*
+		 * The tear check's count wrapped on something that is not a readout: at 90 Hz with fb_te=1 the
+		 * block runs on as a 16-bit line count, wrapping every 65536 lines (about 303 ms) rather than at
+		 * every TE; the wraps then pass for frames every ~300 ms. A period outside 45..130 Hz is no
+		 * refresh at all: drop the model instead of pacing every frame to it and let refreshHz() time
+		 * the display again.
+		 */
+		if (ns < NSEC_PER_SEC / 130 || ns > NSEC_PER_SEC / 45) {
+			IOLog("MiniIOMobileFramebuffer: panel scan: the readouts no longer keep a 45 to 130 Hz period "
+			    "(%llu us over %u frames): the scan model is dropped, frames written at once\n",
+			    ns / 1000, frame - gPanel.ref_frame);
+			gPanel.ok = false;
+			return;
+		}
+		gPanel.period = period;
+		gPanel.ref_start = gPanel.start;
+		gPanel.ref_frame = frame;
 	}
 }
 
@@ -879,6 +933,35 @@ mapPhysical(uint64_t phys, uint64_t length, IOOptionBits cache)
 	return map != NULL ? (void *) map->getVirtualAddress() : NULL;     /* (the map is kept: never released) */
 }
 
+/* fb_tear: the interface's tearcheck block, left enabled by the firmware with a height of 0xffff and wrcount 0 --
+ * values unlike the ones SDE programs (0xfff0, height+4+1); in command mode it is what gates a frame's read
+ * pointer against the panel's own scanning */
+static void
+tearSetup(volatile uint32_t * intf, uint32_t height)
+{
+	if (gTear == 1) {
+		intf[0x284 / 4] = 0;                 /* (TEAR_CHECK_EN) */
+	} else if (gTear == 2) {
+		/* (sde_encoder_phys_cmd_tearcheck_config: SYNC_CONFIG_HEIGHT 0xfff0, init/start = vdisplay, rd_ptr_irq vdisplay+1,
+		 * threshold start 4 continue 4, SYNC_WRCOUNT start + threshold + 1.  The external TE bit (bit 20) and the vsync
+		 * count stay as the firmware had them: SDE sets hw_vsync_mode 0 at setup and connects the external TE right
+		 * after the first kickoff, so in steady state both are set.  The block is turned off then on again so its
+		 * counters restart with the new values) */
+		const uint32_t vsync = intf[0x288 / 4];
+
+		intf[0x288 / 4] = (vsync & ((1u << 20) | 0xffu)) | (1u << 19);
+		intf[0x28c / 4] = 0xfff0u;
+		intf[0x294 / 4] = height;
+		intf[0x2a0 / 4] = height;
+		intf[0x2a4 / 4] = height + 1;
+		intf[0x29c / 4] = (4u << 16) | 4u;
+		intf[0x290 / 4] = height + 4 + 1;
+		intf[0x284 / 4] = 0;
+		delay_for_interval(1000, NSEC_PER_USEC);
+		intf[0x284 / 4] = 1;
+	}
+}
+
 /*
  * Flipping's buffers and registers (gFlip), once the panel's geometry is known. Off -- frames written into the one buffer
  * as before -- unless the board names the pipe, the control path and the reservation, and the pipe is seen fetching the
@@ -972,8 +1055,20 @@ IOMobileFramebuffer::flipStart(void)
 	fPipePhys = board->display.scanout_pipe;
 	fCtlPhys = board->display.ctl0;
 	fIntfPhys = board->display.intf;
-	/* (the interface's number in CTL_INTF_FLUSH: DPU 7's interfaces 0x1000 apart from 0x34000 in the display block) */
-	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
+	/* (the interface's number in CTL_INTF_FLUSH, a bit per interface: DPU 7 and later place interfaces 0x1000 apart from
+	 * 0x34000, older DPUs (5 and 6: SM8150 here) 0x800 apart from 0x6b000; other layouts keep the old default 1) */
+	{
+		const uint32_t off = board->display.intf & 0xfffff;
+
+		if (intfIsDpu7(board->display.intf)) {
+			fIntfIndex = (off - 0x34000) >> 12;
+		} else if (intfIsDpu5(board->display.intf)) {
+			fIntfIndex = (off - 0x6b000) >> 11;
+		} else {
+			fIntfIndex = 1;
+		}
+	}
+	gDpu5Start = intfIsDpu5(board->display.intf);
 	if (fPipeRegs == NULL || fCtlRegs == NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe's or the control path's registers not mapped: off\n");
 		return;
@@ -990,6 +1085,15 @@ IOMobileFramebuffer::flipStart(void)
 		}
 	}
 	fIntfRegs = board->display.intf != 0 ? (volatile uint32_t *) mapPhysical(board->display.intf, 0x1000, kIOMapInhibitCache) : NULL;
+	if (fIntfRegs != NULL && intfIsDpu5(board->display.intf)) {
+		tearSetup(fIntfRegs, fPanelHeight);
+		if (gAutoRefresh != 0xffffffffu) {
+			/* (INTF_TEAR_AUTOREFRESH_CONFIG 0x2b4: bit 31 enable, frame count low 16.  The firmware leaves it
+			 * enabled with a count of 1, i.e. the interface re-triggers frames on its own; with our CTL_START
+			 * as well DSI reported MDP FIFO underflow and stayed busy.  SDE keeps it off in normal use) */
+			fIntfRegs[0x2b4 / 4] = gAutoRefresh != 0 ? (0x80000000u | (gAutoRefresh & 0xffffu)) : 0;
+		}
+	}
 	fFlipPhys[0] = vinfo.v_physaddr;
 	fFlipVirt[0] = fBase;
 	/*
@@ -1068,7 +1172,9 @@ IOMobileFramebuffer::flipStart(void)
 	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through the pipe at %#x (its flush bit "
 	    "%u in the control path at %#x)\n", count, frame >> 10, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1],
 	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), board->display.scanout_pipe, fFlipBit, board->display.ctl0);
-	if (fIntfRegs != NULL) {
+	if (fIntfRegs != NULL && intfIsDpu7(fIntfPhys)) {
+		/* (DPU 7's interface interrupt words 0x1c4/0x1c8 exist there and in no earlier DPU; SM8150's DPU 5 puts its
+		 * interfaces at 0x6b000.., whose low 20 bits must not be taken for DPU 7's 0x34000..0x3ffff window) */
 		IOLog("MiniIOMobileFramebuffer: flipping: the interface's interrupt status %#x before the first flip\n", fIntfRegs[INTF_INTR_STATUS / 4]);
 		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
 	}
@@ -1421,14 +1527,15 @@ IOMobileFramebuffer::flipSettle(void)
 	}
 	/* the interface starved since the last look (its underrun): counted, and in the first frames after the first flips the
 	 * sign that the controller cannot fetch this kernel's memory -- flipping undone */
-	if (fIntfRegs == NULL) {
+	if (fIntfRegs == NULL || !intfIsDpu7(fIntfPhys)) {
+		/* (DPU 7's interface interrupt words only: an earlier DPU's interface has none there) */
 		fFlipChecks++;
 		return;
 	}
 	darwin_mmio_watch("intf INTR_STATUS (flipSettle)", fIntfPhys + INTF_INTR_STATUS);
-	const uint32_t intr = fIntfRegs != NULL ? fIntfRegs[INTF_INTR_STATUS / 4] : 0;
+	const uint32_t intr = fIntfRegs[INTF_INTR_STATUS / 4];
 	darwin_mmio_watch(NULL, 0);
-	if (fIntfRegs != NULL && (intr & 1) != 0) {
+	if ((intr & 1) != 0) {
 		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
 		fStatUnderruns++;
 		if (fPlanesUp || fPlaneGrace != 0) {
@@ -1445,6 +1552,9 @@ IOMobileFramebuffer::flipSettle(void)
 			fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[0];
 			fCtlRegs[CTL_INTF_FLUSH / 4] = 1u << fIntfIndex;
 			fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF;
+			if (gDpu5Start) {
+				fCtlRegs[CTL_START / 4] = 1;
+			}
 			fBase = fFlipVirt[0];
 			fFlipCount = 0;
 			loader_screen_shown(0);
@@ -1483,6 +1593,12 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
 	ctl[CTL_INTF_FLUSH / 4] = 1u << intf;
 	darwin_mmio_watch("ctl0 CTL_FLUSH", ctlPhys + CTL_FLUSH);
 	ctl[CTL_FLUSH / 4] = bits | CTL_FLUSH_INTF;
+	if (gDpu5Start) {
+		/* (the control path started, as Linux's dpu_hw_ctl_trigger_start does after every flush: a command-mode panel
+		 * has no timing of its own to take the flush at, so the start is what sends the frame to the interface) */
+		darwin_mmio_watch("ctl0 CTL_START", ctlPhys + CTL_START);
+		ctl[CTL_START / 4] = 1;
+	}
 	__builtin_arm_dsb(0xf);
 	darwin_mmio_watch(NULL, 0);
 }
@@ -2929,7 +3045,17 @@ IOMobileFramebuffer::workGiven(MiniIOSurface * s, unsigned slot)
 		if (waited >= much && newerWaits()) {
 			return false;
 		}
-		delay_for_interval(200, NSEC_PER_USEC);
+		/* (rung by BoardGPUSubmit on a submission that names the surface: was a look every 200 us) */
+		{
+			const uint32_t drawn = s->drawn;
+
+			assert_wait_timeout((event_t)&darwin_surface_drawn, THREAD_UNINT, 1, NSEC_PER_MSEC);
+			if (s->drawn != drawn) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+			} else {
+				thread_block(THREAD_CONTINUE_NULL);
+			}
+		}
 	}
 }
 

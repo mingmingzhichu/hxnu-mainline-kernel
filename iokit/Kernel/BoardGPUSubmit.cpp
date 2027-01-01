@@ -6,6 +6,10 @@
  */
 
 #include "BoardGPU.h"
+#include <kern/sched_prim.h>
+
+/* rung when a surface is named by a submission: the presenter may be waiting for it (MiniIOMobileFramebuffer show) */
+extern "C" uint32_t darwin_surface_drawn;
 
 /* ---- submissions, and pixels shown for a test ---- */
 
@@ -250,6 +254,7 @@ DarwinGPUUserClient::submit(struct msm_gem_submit * request)
 			if (b->surface != NULL && ((flags & (MSM_SUBMIT_BO_WRITE | GPU_SUBMIT_BO_TRACK)) != 0 ||
 			    (flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)) == 0)) {
 				b->surface->drawn = request->fence;
+				thread_wakeup((event_t)&darwin_surface_drawn);
 				/*
 				 * ... and the seed moves, which is how whoever keeps something made from the pixels knows to make it
 				 * again: Camera's preview went round the first pictures of its four or five surfaces, the window

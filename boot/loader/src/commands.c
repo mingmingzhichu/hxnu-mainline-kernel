@@ -420,14 +420,26 @@ usb_poll_command(void)
 		return;         /* this run was not started over USB */
 	}
 	watch_stage(WATCH_USB_RX, 0);
-	if (!usb_rx_queued && usb_connected && !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) {
-		usb_rx_queued = 1;
+	if (!usb_rx_queued && usb_connected) {
+		efi_status s = USB->send(USB_EP_OUT, 511, usb_rx_buf);
+
+		if (EFI_ERROR(s) && USB->abort_xfer != NULL) {
+			USB->abort_xfer(USB_EP_OUT);
+			s = USB->send(USB_EP_OUT, 511, usb_rx_buf);
+		}
+		if (!EFI_ERROR(s)) {
+			usb_rx_queued = 1;
+		}
 	}
 	watch_stage(WATCH_USB_EVENT, 0);
 	USB->handle_event(&msg, &size, &data);
 	if (msg == UsbDeviceEventDeviceStateChange) {
 		usb_connected = (data.device_state == UsbDeviceStateConnected);
 		usb_rx_queued = 0;
+		if (USB->abort_xfer != NULL) {
+			USB->abort_xfer(USB_EP_OUT);
+			USB->abort_xfer(USB_EP_IN);
+		}
 		return;
 	}
 	if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {

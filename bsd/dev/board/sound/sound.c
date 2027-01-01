@@ -75,6 +75,7 @@
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <libkern/OSAtomic.h>
@@ -655,6 +656,7 @@ events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token,
 		}
 		OSIncrementAtomic((volatile SInt32 *)&written_done);
 		OSBitOrAtomic(1u << (token & 31), &returned);
+		thread_wakeup((event_t)&returned);
 		return true;
 	}
 	if (opcode == APR_BASIC_RSP_RESULT && (token & WRITE_TOKEN)) {
@@ -662,6 +664,7 @@ events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token,
 		OSIncrementAtomic((volatile SInt32 *)&write_errors);
 		OSIncrementAtomic((volatile SInt32 *)&written_done);
 		OSBitOrAtomic(1u << (token & 31), &returned);
+		thread_wakeup((event_t)&returned);
 		return true;
 	}
 	if (opcode == ASM_SESSION_EVENT_RX_UNDERFLOW) {
@@ -901,6 +904,7 @@ static volatile bool feeder_runs, watcher_runs;
 static uint64_t fed_frames, silent_frames, darwin_frames, dropped_frames;
 static volatile bool cut_off;                   /* the amplifiers given up on: none of Darwin's sound goes to the DSP */
 static volatile uint32_t darwin_peak;              /* the largest sample since the amplifiers last started */
+static volatile bool guard_on;                  /* the amplifiers are on: what the guard lets through is heard */
 
 /* From the writer's thread, under bsd/dev/board/sound/audio.c's lock: never waits. */
 static uint32_t
@@ -925,12 +929,26 @@ darwin_sink(const int16_t *frames, uint32_t count)
 	darwin_frames += taken;
 	if (sound) {
 		last_sound_us = now_us();
+		if (!guard_on) {
+			thread_wakeup((event_t)&last_sound_us);         /* (the watcher, to start the amplifiers) */
+		}
 	}
 	return taken;
 }
 
+/* Until something is there, or so many ms. It was looked for every 2 ms by the feeder and every 5 ms by the watcher. */
+static void
+rest_until(volatile void *event, const volatile uint32_t *there, uint32_t ms)
+{
+	assert_wait_timeout((event_t)(uintptr_t)event, THREAD_UNINT, ms, NSEC_PER_MSEC);
+	if ((there != NULL && *there != 0) || stopping) {
+		clear_wait(current_thread(), THREAD_AWAKENED);
+	} else {
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+}
+
 static uint32_t guard_periods;                  /* periods through the guard */
-static volatile bool guard_on;                  /* the amplifiers are on: what the guard lets through is heard */
 
 /* tenths of a dB as text: "-5.7" */
 static const char *
@@ -1054,7 +1072,11 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 				}
 			}
 		}
-		sleep_ms(2);
+		if (unsent != 0) {
+			sleep_ms(2);
+		} else {
+			rest_until(&returned, &returned, 40);
+		}
 	}
 	say("sound: the feeder stops: %u periods written (%u could not be sent), %u given back (%u with an error), %u underflows; "
 	    "from Darwin %llu frames came, %llu went to the DSP, %llu were dropped (the amplifiers given up on), %llu of silence "
@@ -1214,7 +1236,7 @@ watch(void)
 				}
 			}
 		}
-		sleep_ms(5);
+		rest_until(&last_sound_us, NULL, on ? 20 : 50);
 	}
 	guard_off(true);
 	say("sound: the watcher stops; the amplifiers were started %u times, Darwin set the volume %u times%s\n", starts, changes,

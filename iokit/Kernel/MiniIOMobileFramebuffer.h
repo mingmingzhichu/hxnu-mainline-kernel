@@ -82,7 +82,21 @@ enum {
 #define SWAP_LAYERS             4
 
 #define kFBNotifyVSync          5
-#define kFBNotifyTypes          8
+#define kFBNotifyTypes          12
+/* The window server registers its notification ports by types 7 and 9: type 9 fell outside kFBNotifyTypes and
+ * was refused, and nobody ever asked for 5, so the refresh timer never ran and CoreAnimation had no beat to commit
+ * by. The stock device's vsync reaches it by these types: give every one of them the same beat. */
+static const unsigned kFBVSyncTypes[] = { kFBNotifyVSync, 7, 9 };
+static bool
+vsyncType(unsigned type)
+{
+	for (unsigned i = 0; i < sizeof(kFBVSyncTypes) / sizeof(kFBVSyncTypes[0]); i++) {
+		if (kFBVSyncTypes[i] == type) {
+			return true;
+		}
+	}
+	return false;
+}
 #define kFBRefreshHz            60                      /* the firmware's 60 Hz scanout, when neither the panel (panel_hz) nor fb_hz says */
 
 #define FRAME_TIMES             64                      /* milliseconds told apart between two frames */

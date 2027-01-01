@@ -227,6 +227,14 @@ display_probe(void)
 	shown = get(&disp_intf, "display_v_end", INTF_DISPLAY_V_END) - get(&disp_intf, "display_v_start", INTF_DISPLAY_V_START);
 	get(&disp_intf, "display_hctl", INTF_DISPLAY_HCTL);
 	counting = get(&disp_intf, "frame_line_count_en", INTF_FRAME_LINE_COUNT_EN);
+	if ((counting & 3) != 3) {
+		/* (some firmware leaves the interface's frame and line counters off: turn them on to see its readout) */
+		put(&disp_intf, "frame_line_count_en (the counters turned on)", INTF_FRAME_LINE_COUNT_EN, counting | 3);
+		sleep_ms(300);
+		printf("display: frame_line_count_en turned on: %#x; 300 ms later frame %u line %u\n",
+		    rd(disp_intf.base + INTF_FRAME_LINE_COUNT_EN), rd(disp_intf.base + INTF_FRAME_COUNT),
+		    rd(disp_intf.base + INTF_LINE_COUNT));
+	}
 	frames[0] = get(&disp_intf, "frame_count", INTF_FRAME_COUNT);
 	lines[0] = get(&disp_intf, "line_count", INTF_LINE_COUNT);
 	/* the two counters together, twice, a second apart by our own clock */
@@ -339,6 +347,13 @@ darwin_display_scan_start(void)
 	disp_intf = (struct block){ "intf1", display->intf_page, 0x1000 };
 	need(&disp_intf);
 	scan_ready = disp_intf.base != 0;
+	if (scan_ready) {
+		uint32_t counts = rd(disp_intf.base + INTF_FRAME_LINE_COUNT_EN);
+
+		if ((counts & 3) != 3) {
+			wr(disp_intf.base + INTF_FRAME_LINE_COUNT_EN, counts | 3);
+		}
+	}
 	scan_video = scan_ready && rd(disp_intf.base + INTF_TIMING_ENGINE_EN) != 0;   /* (its own timing: a video panel) */
 	return scan_ready;
 }

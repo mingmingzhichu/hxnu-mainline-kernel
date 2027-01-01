@@ -147,10 +147,11 @@ IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32
 	IOLockLock(fLock);
 	old = fPorts[type];
 	fPorts[type] = port;
-	if (type == kFBNotifyVSync && port != NULL && fCallbacks[type] != 0 && !fVSyncRunning && !fClosed) {
+	if (vsyncType(type) && port != NULL && fCallbacks[type] != 0 && !fVSyncRunning && !fClosed) {
 		/* (the refreshes asked for before there was a port to send them to stopped at the first: started again) */
 		fVSyncRunning = true;
 		armVSync();
+		IOLog("MiniIOMobileFramebuffer: the refresh beat on for type %u\n", (unsigned) type);
 	}
 	IOLockUnlock(fLock);
 	if (old != NULL) {
@@ -225,29 +226,41 @@ IOMobileFramebufferUserClient::armVSync(void)
 
 /*
  * One refresh: tell the client, which gets three 64-bit numbers as six 32-bit halves --
- * the time of this refresh, the same again (the time it was presented), and a counter.
+ * the time of this refresh, the same again (the time it was presented), and the time from one refresh to the next.
+ * QuartzCore (IOMFBServer::vsync_callback) adds the third to the second for the next refresh and gives it on as
+ * the period. A counter here put every deadline in the past.
  */
 void
 IOMobileFramebufferUserClient::vsync(void)
 {
 	OSAsyncReference64 ref;
 	io_user_reference_t args[6];
-	uint64_t now;
+	uint64_t now, period;
 	bool send = false;
 
 	IOLockLock(fLock);
 	now = fVSyncTime;
-	if (fClosed || fCallbacks[kFBNotifyVSync] == 0 || fPorts[kFBNotifyVSync] == NULL) {
+	if (gPanel.ok && gPanel.period != 0) {
+		period = gPanel.period;
+	} else {
+		nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
+	}
+	unsigned live = 0;
+	for (unsigned i = 0; i < sizeof(kFBVSyncTypes) / sizeof(kFBVSyncTypes[0]); i++) {
+		if (!fClosed && fCallbacks[kFBVSyncTypes[i]] != 0 && fPorts[kFBVSyncTypes[i]] != NULL) {
+			live++;
+		}
+	}
+	if (fClosed || live == 0) {
 		fVSyncRunning = false;
 	} else {
 		fVSyncCount++;
-		setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
 		args[0] = (uint32_t) now;
 		args[1] = now >> 32;
 		args[2] = (uint32_t) now;
 		args[3] = now >> 32;
-		args[4] = (uint32_t) fVSyncCount;
-		args[5] = fVSyncCount >> 32;
+		args[4] = (uint32_t) period;
+		args[5] = period >> 32;
 		send = true;
 		armVSync();
 		/*
@@ -255,7 +268,15 @@ IOMobileFramebufferUserClient::vsync(void)
 		 * a send after the lock was let go could be to a port freed meanwhile. (The send drops rather than waits: it does
 		 * not hold the lock for long.)
 		 */
-		sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
+		for (unsigned i = 0; i < sizeof(kFBVSyncTypes) / sizeof(kFBVSyncTypes[0]); i++) {
+			const unsigned t = kFBVSyncTypes[i];
+
+			if (fCallbacks[t] == 0 || fPorts[t] == NULL) {
+				continue;
+			}
+			setAsyncReference64(ref, fPorts[t], fCallbacks[t], fRefcons[t], fTask);
+			sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
+		}
 	}
 	IOLockUnlock(fLock);
 	if (send) {
@@ -411,11 +432,11 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		IOLockLock(fLock);
 		fCallbacks[in[2]] = in[0];
 		fRefcons[in[2]] = in[1];
-		if (in[2] == kFBNotifyVSync && gTouchLat) {
+		if (vsyncType(in[2]) && gTouchLat) {
 			darwin_tl("tl: Y %s at %llu\n", in[0] != 0 ? (fVSyncRunning ? "on-running" : "on") : "asked-off",
 			    micros(mach_absolute_time()));
 		}
-		if (in[2] == kFBNotifyVSync && in[0] != 0 && !fVSyncRunning && !fClosed) {
+		if (vsyncType(in[2]) && in[0] != 0 && !fVSyncRunning && !fClosed) {
 			fVSyncRunning = true;
 			armVSync();
 		}
