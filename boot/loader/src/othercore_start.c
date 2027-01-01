@@ -170,8 +170,14 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			last_battery = READ_SYSREG(CNTVCT_EL0);
 		}
 		if (arrived && live != NULL) {
-			if (live->heartbeat != last_beat) {
-				last_beat = live->heartbeat;
+			/*
+			 * The kernel writes its heartbeat from another core (and cleans the line to RAM):
+			 * drop this core's copy and read it volatile, or it reads the value it first saw for
+			 * ever and takes a live kernel for a hung one after its silence time.
+			 */
+			flush_dcache((uint64_t)(uintptr_t)&live->heartbeat, (uint64_t)(uintptr_t)&live->heartbeat + 8);
+			if (*(volatile uint64_t *)&live->heartbeat != last_beat) {
+				last_beat = *(volatile uint64_t *)&live->heartbeat;
 				last_beat_at = READ_SYSREG(CNTVCT_EL0);
 			} else if (seconds_since(last_beat_at) >= SILENCE_SECONDS) {
 				log_of_hung_kernel(live, slide);

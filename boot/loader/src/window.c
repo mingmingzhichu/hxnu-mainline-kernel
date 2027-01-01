@@ -56,6 +56,51 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL    /* 128 MB: the sound (64 KiB), the Wi-Fi chip's firmware, its memory and rings, the driver's buffers (124 MB from 4 MB on; 60 ran out before the first receive buffers: run wifi22) */
 static uint64_t low_dma;
 
+/* Claim [lo, hi) as EfiLoaderData.  DXE refuses an AllocateAddress that crosses one of its
+ * memory-map entries (EFI_NOT_FOUND), so a refused range is split in two and both halves
+ * claimed in turn.  The split falls on a 32 MB boundary (BASE_ALIGN, the size this board's
+ * entries end on) so that the cuts land on the entry boundaries instead of stepping over
+ * them and leaving a last piece that straddles one; inside a single 32 MB block it splits
+ * by pages.  A half that fails gives back what the other half claimed. */
+static int
+claim_block(uint64_t lo, uint64_t hi)
+{
+	uint64_t claim = lo;
+	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, (hi - lo) >> 12, &claim);
+
+	if (!EFI_ERROR(s)) {
+		return 1;
+	}
+	if (hi - lo <= 0x1000) {
+		print("claim %x size %x failed: %x\n", lo, hi - lo, s);
+		return 0;
+	}
+	uint64_t mid;
+	if (hi - lo > BASE_ALIGN) {
+		mid = (lo + ((hi - lo) >> 1)) & ~(BASE_ALIGN - 1);
+		if (mid <= lo) {
+			mid = lo + BASE_ALIGN;
+		}
+		if (mid >= hi) {
+			mid = hi - BASE_ALIGN;
+		}
+	} else {
+		mid = lo + (((hi - lo) >> 1) & ~(uint64_t)0xFFF);
+	}
+	if (mid <= lo || mid >= hi) {
+		print("claim %x size %x failed: %x\n", lo, hi - lo, s);
+		return 0;
+	}
+	if (!claim_block(lo, mid)) {
+		return 0;
+	}
+	if (!claim_block(mid, hi)) {
+		BS->free_pages(lo, (mid - lo) >> 12);
+		return 0;
+	}
+	return 1;
+}
+
 static int
 choose_window(const struct payload_info *pi)
 {
@@ -72,28 +117,86 @@ choose_window(const struct payload_info *pi)
 		print("GetMemoryMap failed\n");
 		return 0;
 	}
-	for (uint64_t off = 0; off < map_size; off += desc_size) {
-		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
-		if (d->type != EfiConventionalMemory) {
-			continue;
-		}
-		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
-		/* the payload sits in RAM that UEFI may consider free: stay clear of it */
-		if (lo < pay_hi && hi > pay_lo) {
-			/* (the larger of what is left below it and above it; either may be nothing, and neither sum wraps) */
-			uint64_t below = pay_lo > lo ? pay_lo - lo : 0, above = hi > pay_hi ? hi - pay_hi : 0;
+	/*
+	 * The firmware's map need not join neighbouring free ranges: on hotdogb the RAM from
+	 * 0xF4000000 to 0x280000000 arrives as three ConventionalMemory descriptors
+	 * (1216 MB + 1024 MB + 4096 MB) that touch one another.  Taking the largest descriptor
+	 * alone left the kernel 4 GB of the 8 GB the phone has.  Collect the free ranges (both
+	 * sides of the payload, when it splits one), put them in address order and join the ones
+	 * that touch.
+	 */
+	{
+		static uint64_t seg_lo[128], seg_hi[128];
+		int nseg = 0, have_cur = 0;
+		uint64_t cur_lo = 0, cur_hi = 0;
 
-			if (below > above) {           /* (the same: above it, as before) */
-				hi = pay_lo;
+		for (uint64_t off = 0; off < map_size; off += desc_size) {
+			efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+			uint64_t lo, hi, part_lo[2], part_hi[2];
+			int npart = 0;
+
+			if (d->type != EfiConventionalMemory) {
+				continue;
+			}
+			lo = d->phys_start;
+			hi = d->phys_start + (d->pages << 12);
+			/* the payload sits in RAM that UEFI may consider free: stay clear of it */
+			if (lo < pay_hi && hi > pay_lo) {
+				if (lo < pay_lo) {
+					part_lo[npart] = lo;
+					part_hi[npart++] = pay_lo;
+				}
+				if (hi > pay_hi) {
+					part_lo[npart] = pay_hi;
+					part_hi[npart++] = hi;
+				}
 			} else {
-				lo = pay_hi;
+				part_lo[0] = lo;
+				part_hi[0] = hi;
+				npart = 1;
+			}
+			for (int k = 0; k < npart; k++) {
+				uint64_t a = (part_lo[k] + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
+				uint64_t b = part_hi[k] & ~(BASE_ALIGN - 1);
+
+				if (b > a && nseg < (int)(sizeof(seg_lo) / sizeof(seg_lo[0]))) {
+					seg_lo[nseg] = a;
+					seg_hi[nseg] = b;
+					nseg++;
+				}
 			}
 		}
-		lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
-		hi &= ~(BASE_ALIGN - 1);
-		if (hi > lo && hi - lo > best_size) {
-			best_base = lo;
-			best_size = hi - lo;
+		for (int i = 0; i < nseg; i++) {
+			for (int j = i + 1; j < nseg; j++) {
+				if (seg_lo[j] < seg_lo[i]) {
+					uint64_t t = seg_lo[i];
+
+					seg_lo[i] = seg_lo[j];
+					seg_lo[j] = t;
+					t = seg_hi[i];
+					seg_hi[i] = seg_hi[j];
+					seg_hi[j] = t;
+				}
+			}
+		}
+		for (int i = 0; i < nseg; i++) {
+			if (have_cur && seg_lo[i] <= cur_hi) {
+				if (seg_hi[i] > cur_hi) {
+					cur_hi = seg_hi[i];
+				}
+			} else {
+				if (have_cur && cur_hi - cur_lo > best_size) {
+					best_base = cur_lo;
+					best_size = cur_hi - cur_lo;
+				}
+				cur_lo = seg_lo[i];
+				cur_hi = seg_hi[i];
+				have_cur = 1;
+			}
+		}
+		if (have_cur && cur_hi - cur_lo > best_size) {
+			best_base = cur_lo;
+			best_size = cur_hi - cur_lo;
 		}
 	}
 	print("largest free block %x size %x\n", best_base, best_size);
@@ -112,13 +215,15 @@ choose_window(const struct payload_info *pi)
 		print("no free range of 32 MB in the firmware's memory map: the kernel has nowhere to run (\"oem memmap\" shows the map)\n");
 		return 0;
 	}
-	/* UEFI stays alive while the kernel runs, so the kernel must own all of its window. */
-	uint64_t claim = best_base;
-	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, best_size >> 12, &claim);
-	print("phys window %x size %x, claim status %x\n", best_base, best_size, s);
-	if (EFI_ERROR(s)) {
+	/*
+	 * UEFI stays alive while the kernel runs, so the kernel must own all of its window.
+	 * The firmware's own map may still hold several entries inside the block joined above,
+	 * and its AllocateAddress refuses a range that crosses them: claim it piecewise.
+	 */
+	if (!claim_block(best_base, best_base + best_size)) {
 		return 0;
 	}
+	print("phys window %x size %x claimed\n", best_base, best_size);
 	win_base = best_base;
 	win_size = best_size;
 	/*
