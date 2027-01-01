@@ -17,11 +17,15 @@
  *   REMOTE_IMAGE            its image's name to the always-on processor ("modem")
  *   REMOTE_GLINK_BELL       true if nobody listens for its ring for GLINK yet (the boot chain does for the Wi-Fi DSP's)
  *   ITEM_SMP2P_OURS, ITEM_SMP2P_THEIRS, ITEM_CRASH_REASON   its items there (qcom,smem, qcom,smem-id)
+ * and, on an SoC whose doorbells are the APCS register rather than IPCC's words (SM8150):
+ *   REMOTE_APCS_GLINK, REMOTE_APCS_SMP2P  its two bits there (qcom,glink and qcom,smp2p mboxes of the device tree)
+ *   REMOTE_APCS_GLINK_SPI, REMOTE_APCS_SMP2P_SPI  the GIC SPIs its rings arrive on
  */
 #ifndef DARWIN_REMOTEPROC_H
 #define DARWIN_REMOTEPROC_H
 
 #include <kern/sched_prim.h>
+#include <sys/board/irq.h>
 #include "bringup.h"
 #include "board.h"
 #include "ipc.h"
@@ -154,6 +158,49 @@ our_item_make(uint32_t partition, uint32_t item, uint32_t bytes)
 
 static struct block ipcc = { "ipcc", 0, 0x1000 };                /* where: the SoC file's ipc { }, which the driver puts here first */
 
+/*
+ * APCS (SM8150): the doorbells are bits of one register at the SoC file's ipc { apcs } (mailbox@17c00000 + 0xc), not IPCC's
+ * words, and rings to us arrive on two GIC SPIs of their own. The driver says which bits and lines its processor has (the
+ * device tree's qcom,glink and qcom,smp2p mboxes and interrupts); none: this processor's doorbells are IPCC's, as on the SM7325.
+ */
+#ifndef REMOTE_APCS_GLINK
+#define REMOTE_APCS_GLINK       0
+#define REMOTE_APCS_SMP2P       0
+#define REMOTE_APCS_GLINK_SPI   0
+#define REMOTE_APCS_SMP2P_SPI   0
+#endif
+static struct block apcs = { "apcs", 0, 4 };
+static bool apcs_irq_attached;
+
+static bool __attribute__((unused))
+bell_apcs(void)
+{
+	return (REMOTE_APCS_GLINK != 0 || REMOTE_APCS_SMP2P != 0) && darwin_board()->ipc.apcs != 0;
+}
+
+static void __attribute__((unused))
+bell_need(void)
+{
+	if (bell_apcs()) {
+		need(&apcs);
+	} else {
+		need(&ipcc);
+	}
+}
+
+/* Ring the processor's doorbell: signal is IPCC_GLINK or IPCC_SMP2P. */
+static void __attribute__((unused))
+bell_ring(uint32_t signal)
+{
+	if (bell_apcs()) {
+		need(&apcs);
+		wr(apcs.base, 1u << (signal == IPCC_GLINK ? REMOTE_APCS_GLINK : REMOTE_APCS_SMP2P));
+	} else {
+		need(&ipcc);
+		wr(ipcc.base + IPCC_SEND, REMOTE_CLIENT << 16 | signal);
+	}
+}
+
 static struct {
 	uint32_t glink, smp2p;                  /* its rings heard, by kind */
 	uint32_t said;                          /* how many have been written to the log */
@@ -172,6 +219,57 @@ remote_rang(uint32_t signal)
 	thread_wakeup((event_t)&doorbell);
 }
 
+/* The APCS ring lines (GIC SPIs), if the driver names them: edge-triggered, each ring straight to remote_rang(). */
+static void
+apcs_rang(void *context, uint32_t intid)
+{
+	(void)context;
+	remote_rang(intid == 32 + REMOTE_APCS_SMP2P_SPI ? IPCC_SMP2P : IPCC_GLINK);
+}
+
+static bool __attribute__((unused))
+apcs_irq_start(void)
+{
+	if (apcs_irq_attached || (REMOTE_APCS_GLINK_SPI == 0 && REMOTE_APCS_SMP2P_SPI == 0)) {
+		return false;
+	}
+	if (REMOTE_APCS_GLINK_SPI != 0 &&
+	    gic_v3_spi_attach(32 + REMOTE_APCS_GLINK_SPI, true, apcs_rang, NULL) != KERN_SUCCESS) {
+		step_say(BRINGUP_OF ": the GLINK ring line (GIC SPI %u) could not be had: the doorbells are polled\n", REMOTE_APCS_GLINK_SPI);
+		return false;
+	}
+	if (REMOTE_APCS_SMP2P_SPI != 0 &&
+	    gic_v3_spi_attach(32 + REMOTE_APCS_SMP2P_SPI, true, apcs_rang, NULL) != KERN_SUCCESS) {
+		step_say(BRINGUP_OF ": the SMP2P ring line (GIC SPI %u) could not be had: the doorbells are polled\n", REMOTE_APCS_SMP2P_SPI);
+		if (REMOTE_APCS_GLINK_SPI != 0) {
+			gic_v3_spi_mask(32 + REMOTE_APCS_GLINK_SPI);
+			gic_v3_spi_detach(32 + REMOTE_APCS_GLINK_SPI);
+		}
+		return false;
+	}
+	apcs_irq_attached = true;
+	step_say(BRINGUP_OF ": the doorbells are APCS's (bits %u and %u), rings taken on GIC SPI %u (GLINK) and %u (SMP2P)\n",
+	    REMOTE_APCS_GLINK, REMOTE_APCS_SMP2P, REMOTE_APCS_GLINK_SPI, REMOTE_APCS_SMP2P_SPI);
+	return true;
+}
+
+static void __attribute__((unused))
+apcs_irq_stop(void)
+{
+	if (!apcs_irq_attached) {
+		return;
+	}
+	apcs_irq_attached = false;
+	if (REMOTE_APCS_GLINK_SPI != 0) {
+		gic_v3_spi_mask(32 + REMOTE_APCS_GLINK_SPI);
+		gic_v3_spi_detach(32 + REMOTE_APCS_GLINK_SPI);
+	}
+	if (REMOTE_APCS_SMP2P_SPI != 0) {
+		gic_v3_spi_mask(32 + REMOTE_APCS_SMP2P_SPI);
+		gic_v3_spi_detach(32 + REMOTE_APCS_SMP2P_SPI);
+	}
+}
+
 /*
  * Who has rung us: each pending ring of this processor's is read and told that it has been heard, which is what an interrupt handler
  * would do before anything else. Another's is left for whoever listens for it: IPCC names the same one until it is cleared, so the
@@ -182,6 +280,9 @@ doorbells(void)
 {
 	if (doorbell.by_interrupt && !leaving) {
 		return;                         /* (on the way back to the loader no interrupt comes any more) */
+	}
+	if (bell_apcs()) {
+		return;                         /* (a write-only register: a ring is heard by its interrupt, else the item says) */
 	}
 	for (unsigned i = 0; i < 8; i++) {
 		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
@@ -209,6 +310,23 @@ static struct smp2p_side dsp = {
 	.us = SMEM_US, .them = REMOTE_HOST, .our_item = ITEM_SMP2P_OURS, .their_item = ITEM_SMP2P_THEIRS, .client = REMOTE_CLIENT,
 };
 
+/* Where its SMP2P doorbell is rung: IPCC's register, or APCS's bit. */
+static void __attribute__((unused))
+dsp_bells(void)
+{
+	if (bell_apcs()) {
+		need(&apcs);
+		dsp.doorbells = 0;
+		dsp.apcs = apcs.base;
+		dsp.apcs_bit = REMOTE_APCS_SMP2P;
+	} else {
+		need(&ipcc);
+		dsp.doorbells = ipcc.base;
+		dsp.apcs = 0;
+		dsp.apcs_bit = 0;
+	}
+}
+
 /* Its item as it is now, if there is one. */
 static bool __attribute__((unused))
 dsp_words(struct smp2p *words)
@@ -231,7 +349,7 @@ dsp_listen(const struct smp2p *theirs)
 {
 	unsigned did;
 
-	dsp.doorbells = ipcc.base;
+	dsp_bells();
 	did = smp2p_listen(&dsp, theirs);
 	if (did & SMP2P_DID_AGREE) {
 		step_say(REMOTE " and we agree on SMP2P: restarts are %s\n",
@@ -255,9 +373,8 @@ dsp_ask_to_stop(uint32_t bound_ms)
 	uint32_t state;
 	uint64_t took;
 
-	need(&ipcc);
+	dsp_bells();
 	dsp.area = darwin_soc_smem();
-	dsp.doorbells = ipcc.base;
 	step_say("about to ask " REMOTE " to stop, in our word \"%s\", and to ring its SMP2P doorbell\n", OUR_WORD_STOP);
 	snprintf(bringup.last_write, sizeof(bringup.last_write), "step %u asked " REMOTE " to stop", bringup.step);
 	hold(true);
@@ -297,8 +414,7 @@ our_words_ready(const struct smp2p_word *words, uint32_t count)
 	}
 	step_did("filled in our SMP2P item");
 	hold(true);
-	need(&ipcc);
-	dsp.doorbells = ipcc.base;
+	dsp_bells();
 	if (!smp2p_fill(&dsp, words, count) || !smp2p_ours(&dsp, &ours)) {
 		step_say("OUR ITEM DOES NOT READ BACK AS WRITTEN\n");
 		return false;
@@ -426,6 +542,15 @@ remote_listen(void)
 {
 	uint32_t rang;
 
+	doorbell.glink = doorbell.smp2p = doorbell.said = 0;
+	if (bell_apcs()) {
+		/* (APCS gives nothing to read: its rings to us are the two SPIs, taken before anything is started) */
+		doorbell.by_interrupt = apcs_irq_start();
+		if (!doorbell.by_interrupt) {
+			step_say(BRINGUP_OF ": no interrupt for the APCS rings: the shared memory is polled\n");
+		}
+		return;
+	}
 	need(&ipcc);
 	for (unsigned i = 0; i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == REMOTE_CLIENT; i++) {
 		put(&ipcc, "heard", IPCC_CLEAR, rang);
@@ -434,7 +559,6 @@ remote_listen(void)
 	if (REMOTE_GLINK_BELL) {
 		put(&ipcc, "listened for", IPCC_ENABLE, REMOTE_CLIENT << 16 | IPCC_GLINK);
 	}
-	doorbell.glink = doorbell.smp2p = doorbell.said = 0;
 	doorbell.by_interrupt = doorbell.by_interrupt || darwin_ipcc_listen(REMOTE_CLIENT, remote_rang) == 0;    /* (it may never have been let go of) */
 }
 
@@ -469,14 +593,21 @@ remote_stop(struct darwin_mdt_image *image)
 		return false;
 	}
 	step_say(REMOTE_LOUD " IS SHUT DOWN\n");
-	need(&ipcc);
-	wr(ipcc.base + IPCC_DISABLE, REMOTE_CLIENT << 16 | IPCC_SMP2P);
-	if (REMOTE_GLINK_BELL) {
-		wr(ipcc.base + IPCC_DISABLE, REMOTE_CLIENT << 16 | IPCC_GLINK);
-	}
-	if (doorbell.by_interrupt && !leaving) {
-		darwin_ipcc_unlisten(REMOTE_CLIENT);
+	if (bell_apcs()) {
+		if (!leaving) {
+			apcs_irq_stop();
+		}
 		doorbell.by_interrupt = false;
+	} else {
+		need(&ipcc);
+		wr(ipcc.base + IPCC_DISABLE, REMOTE_CLIENT << 16 | IPCC_SMP2P);
+		if (REMOTE_GLINK_BELL) {
+			wr(ipcc.base + IPCC_DISABLE, REMOTE_CLIENT << 16 | IPCC_GLINK);
+		}
+		if (doorbell.by_interrupt && !leaving) {
+			darwin_ipcc_unlisten(REMOTE_CLIENT);
+			doorbell.by_interrupt = false;
+		}
 	}
 	doorbells();
 	dsp_started = false;
@@ -569,7 +700,7 @@ step_mailbox_ready(void)
 	bool was_open;
 
 	announce("open the mailbox to the always-on processor, unless it is open: words of its message memory, and its doorbell");
-	need(&ipcc);
+	bell_need();
 	problem = darwin_soc_aop_open(&was_open);
 	step_say("%s%s\n", problem == NULL ? "THE MAILBOX TO THE ALWAYS-ON PROCESSOR IS OPEN" : problem,
 	    problem == NULL && was_open ? ", and was already" : "");

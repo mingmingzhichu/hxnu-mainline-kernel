@@ -77,7 +77,9 @@ struct glink_link {
 	struct glink_channel *channel;          /* those we answer; any other is left unanswered, as Linux leaves one */
 	unsigned channels;
 	struct darwin_smem area;                /* the shared memory, mapped */
-	vm_offset_t doorbells;                  /* IPCC, mapped */
+	vm_offset_t doorbells;                  /* IPCC, mapped (0 when apcs is used) */
+	vm_offset_t apcs;                       /* SM8150: the APCS doorbell register, mapped (0: IPCC) */
+	uint32_t apcs_bit;                      /* ... the bit of GLINK's channel */
 
 	/* bsd/dev/board/soc/glink.c's */
 	uint32_t descriptor, ours, ours_size, theirs, theirs_size;      /* where in the shared memory */

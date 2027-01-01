@@ -108,12 +108,18 @@ soc_mailbox_open(bool *was_open)
 	const struct darwin_board *board = darwin_board();
 
 	*was_open = false;
-	if (board->ipc.aoss == 0 || board->ipc.ipcc == 0) {
+	if (board->ipc.aoss == 0 || (board->ipc.ipcc == 0 && board->ipc.apcs == 0)) {
 		return SOC_SAYS_UNSAID;
 	}
 	if (soc_mailbox.at == 0) {
 		soc_mailbox.at = ml_io_map(board->ipc.aoss, soc_mailbox.size);
-		soc_mailbox.doorbells = ml_io_map(board->ipc.ipcc, 0x1000);
+		if (board->ipc.apcs != 0) {
+			/* SM8150: the always-on processor is rung through APCS bit 0, not IPCC */
+			soc_mailbox.apcs = ml_io_map(board->ipc.apcs, 4);
+			soc_mailbox.apcs_bit = 0;
+		} else {
+			soc_mailbox.doorbells = ml_io_map(board->ipc.ipcc, 0x1000);
+		}
 	}
 	return aop_open(&soc_mailbox, was_open);
 }

@@ -1278,6 +1278,15 @@ static struct {
 } kinds[96];
 static unsigned kind_count;
 
+static uint64_t
+apple80211_us(void)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000;
+}
+
 static void
 note(const struct apple80211req *request, bool is_set, int error)
 {
@@ -1341,8 +1350,24 @@ darwin_apple80211_ioctl(u_long command, void *data)
 	 * was given, which it replaces -- or a scan. Only wifid has that say, and it runs as root; what the radio is and
 	 * what it heard anybody may read.
 	 */
-	error = !is_set ? get(request) : suser(kauth_cred_get(), NULL) != 0 ? EPERM : set(request, what, sizeof(what));
-	note(request, is_set, error);
+	{
+		uint64_t began = apple80211_us(), took;
+
+		error = !is_set ? get(request) : suser(kauth_cred_get(), NULL) != 0 ? EPERM : set(request, what, sizeof(what));
+		note(request, is_set, error);
+		took = apple80211_us() - began;
+		/*
+		 * (what the interface waits on: a request that took long, and the scan/join/leave/power asks themselves)
+		 */
+		if (took >= 50000) {
+			printf("apple80211: SLOW %s %s %d (%s), %llu ms, error %d\n", who, is_set ? "sets" : "gets",
+			    request->req_type, type_name(request->req_type), took / 1000, error);
+		} else if (is_set && (request->req_type == 10 || request->req_type == 19 || request->req_type == 20 ||
+		    request->req_type == 22)) {
+			printf("apple80211: %s %s %d (%s), %llu ms, error %d\n", who, is_set ? "sets" : "gets",
+			    request->req_type, type_name(request->req_type), took / 1000, error);
+		}
+	}
 	/*
 	 * (a request that is repeated for ever is said a few hundred times; a scan, its results and the cache of them many
 	 * more, with the thread that asks -- the thread NSLog names, [pid:thread] -- and when)

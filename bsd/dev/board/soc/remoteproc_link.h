@@ -43,9 +43,11 @@ static volatile bool link_wanted, link_runs;            /* the thread is to list
 static void __attribute__((unused))
 glink_reset(void)
 {
-	need(&ipcc);
+	bell_need();
 	glink.area = darwin_soc_smem();
-	glink.doorbells = ipcc.base;
+	glink.doorbells = bell_apcs() ? 0 : ipcc.base;
+	glink.apcs = bell_apcs() ? apcs.base : 0;
+	glink.apcs_bit = REMOTE_APCS_GLINK;
 	hold(true);
 	darwin_glink_reset(&glink);
 }

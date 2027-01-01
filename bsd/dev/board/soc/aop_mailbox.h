@@ -34,14 +34,20 @@
 struct aop_mailbox {
 	vm_offset_t at;                         /* the message memory, mapped */
 	uint32_t size;
-	vm_offset_t doorbells;                  /* IPCC, mapped */
+	vm_offset_t doorbells;                  /* IPCC, mapped (0 when apcs is used) */
+	vm_offset_t apcs;                       /* SM8150: the APCS doorbell register, mapped (0: IPCC) */
+	uint32_t apcs_bit;                      /* ... the always-on processor's channel there (0) */
 	uint32_t box;                           /* where in the memory our box is; 0: not open */
 };
 
 static inline void
 aop_ring(const struct aop_mailbox *mailbox)
 {
-	wr(mailbox->doorbells + IPCC_SEND, IPCC_AOP << 16 | 0);
+	if (mailbox->apcs != 0) {
+		wr(mailbox->apcs, 1u << mailbox->apcs_bit);
+	} else {
+		wr(mailbox->doorbells + IPCC_SEND, IPCC_AOP << 16 | 0);
+	}
 }
 
 static inline bool

@@ -35,8 +35,10 @@ struct smp2p_side {
 	struct darwin_smem area;                /* the shared memory, mapped */
 	uint16_t us, them;                      /* the processors' numbers in it */
 	uint16_t our_item, their_item;          /* the items' numbers */
-	vm_offset_t doorbells;                  /* IPCC, mapped */
+	vm_offset_t doorbells;                  /* IPCC, mapped (0 when apcs is used) */
 	uint32_t client;                        /* ... and whose of them is rung */
+	vm_offset_t apcs;                       /* SM8150: the APCS doorbell register, mapped (0: IPCC) */
+	uint32_t apcs_bit;                      /* ... the bit of this side's SMP2P channel */
 	uint32_t ours, theirs;                  /* where the items are in the area; 0: not looked for, or not there */
 	bool agreed;                            /* the two items have the same version: what follows applies */
 	bool restart_acks;                      /* ... and both sides have the feature */
@@ -59,7 +61,11 @@ static inline void
 smp2p_ring(const struct smp2p_side *side)
 {
 	darwin_barrier();
-	wr(side->doorbells + IPCC_SEND, side->client << 16 | IPCC_SMP2P);
+	if (side->apcs != 0) {
+		wr(side->apcs, 1u << side->apcs_bit);
+	} else {
+		wr(side->doorbells + IPCC_SEND, side->client << 16 | IPCC_SMP2P);
+	}
 }
 
 /* Their item as it is now, if there is one. (An item, once allocated, stays where it is: it is looked for until found.) */

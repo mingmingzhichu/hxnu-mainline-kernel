@@ -141,6 +141,12 @@ DARWIN_DEFINE_LOG(tell, leaving ? DARWIN_LOG_LOADER : DARWIN_LOG_BOTH)
 #define ITEM_SMP2P_OURS         429
 #define ITEM_SMP2P_THEIRS       443
 #define ITEM_CRASH_REASON       423
+/* SM8150 has no IPCC this path can use: its rings go through the APCS mailbox (dt: qcom,glink/adsp mboxes = <&apcs 8>,
+ * qcom,smp2p-adsp qcom,ipc = <&apcs 0 10>), and its incoming rings are GIC SPI 156 (GLINK) and 158 (SMP2P). */
+#define REMOTE_APCS_GLINK       8u
+#define REMOTE_APCS_SMP2P       10u
+#define REMOTE_APCS_GLINK_SPI   156u
+#define REMOTE_APCS_SMP2P_SPI   158u
 #include "remoteproc.h"
 
 /* ---- RPMh: the DSP's two rails, asked for while it boots ------------------------------------------------ */
@@ -179,8 +185,13 @@ step_survey(void)
 	    smem_item(ITEM_SMP2P_OURS, &size) ? "there" : "not there", smem_item(478, &size) ? "there" : "NOT THERE",
 	    smem_item(479, &size) ? "there" : "NOT THERE", smem_item(480, &size) ? "there" : "not there (the DSP makes it)");
 	show_crash_reason();
-	need(&ipcc);
-	step_say("the doorbells say %#x\n", rd(ipcc.base + IPCC_RECEIVED));
+	if (bell_apcs()) {
+		step_say("the doorbells: no IPCC on this SoC; the audio DSP rings through APCS (GIC SPI %u, %u)\n",
+		    REMOTE_APCS_GLINK_SPI, REMOTE_APCS_SMP2P_SPI);
+	} else {
+		need(&ipcc);
+		step_say("the doorbells say %#x\n", rd(ipcc.base + IPCC_RECEIVED));
+	}
 	return darwin_soc_smem_partition(SMEM_US, REMOTE_HOST, &size, &size) != 0;
 }
 
@@ -1133,13 +1144,14 @@ darwin_adsp_init(void)
 		    "an adsp { } section\n");
 		return;
 	}
-	if (board->rpmh.cmd_db == 0 || board->rpmh.rsc == 0 || board->ipc.aoss == 0 || board->ipc.ipcc == 0 ||
-	    board->ipc.smem == 0 || board->ipc.smem_lock == 0) {
+	if (board->rpmh.cmd_db == 0 || board->rpmh.rsc == 0 || board->ipc.aoss == 0 ||
+	    (board->ipc.ipcc == 0 && board->ipc.apcs == 0) || board->ipc.smem == 0 || board->ipc.smem_lock == 0) {
 		printf("adsp: disabled: the SoC file does not say where RPMh and the way to the other processors are (rpmh { }, "
 		    "ipc { }): the DSP's supplies are asked for there, and the DSP is talked to through it\n");
 		return;
 	}
 	ipcc.phys = board->ipc.ipcc;
+	apcs.phys = board->ipc.apcs;
 	adsp_firmware = board->adsp.firmware;
 	adsp_memory = board->adsp.memory;
 	adsp_memory_size = board->adsp.memory_size;

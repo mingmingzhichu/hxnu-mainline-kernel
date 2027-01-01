@@ -56,7 +56,11 @@ static void
 glink_ring(const struct glink_link *link)
 {
 	darwin_barrier();                       /* (what it is rung for has reached the shared memory) */
-	wr(link->doorbells + IPCC_SEND, link->client << 16 | IPCC_GLINK);
+	if (link->apcs != 0) {
+		wr(link->apcs, 1u << link->apcs_bit);
+	} else {
+		wr(link->doorbells + IPCC_SEND, link->client << 16 | IPCC_GLINK);
+	}
 }
 
 static bool
