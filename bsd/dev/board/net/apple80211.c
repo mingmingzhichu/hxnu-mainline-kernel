@@ -51,6 +51,7 @@
 #include <sys/sockio.h>
 #include <sys/systm.h>
 
+#include "board.h"
 #include "log.h"
 
 #define SIOCSA80211             0x802869c8u     /* _IOW('i', 200, struct apple80211req) */

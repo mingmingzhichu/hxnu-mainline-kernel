@@ -274,7 +274,7 @@ static const struct llcc_slice {
 	uint8_t id, priority, fixed, retain, activate;
 	uint16_t kb;
 } llcc_slices[] = {
-	{ 1, 1, 0, 1, 1, 768 },         /* CPUSS: the processors */
+	{ 1, 1, 0, 1, 1, 3072 },        /* CPUSS: the processors, the whole slice (Linux's llcc-sm8150 gives it 3072 too; the Pixel 4 XL port measured +6-7% of Settings over fourteen on-off turns, a 4 MiB chase at 53 ns against 125 ns) */
 	{ 11, 1, 1, 1, 0, 256 },        /* GPUHTW: the GPU's SMMU table walks */
 	{ 12, 1, 0, 1, 0, 512 },        /* GPU */
 	{ 13, 1, 1, 0, 1, 256 },        /* MMUHWT: the system SMMU's table walks */
@@ -343,8 +343,15 @@ llcc_setup(void)
 	if (mode == 0) {
 		return;
 	}
-	/* (an SM8250's OSM is where an SM7325's EPSS is, and its slices are not these) */
-	if (darwin_board()->cpufreq.epss != L3_EPSS + 0x1000 || darwin_board()->cpufreq.block != DARWIN_CPUFREQ_EPSS) {
+	/*
+	 * (an SM8250's OSM is where an SM7325's EPSS is, and its slices are not these). The SM8150 is
+	 * an OSM chip too (its cores' OSM at 0x18323000) and this block is the one the table below was
+	 * written for -- Linux's llcc-sm8150: CPUSS 3072 KiB, the GPU's, the SMMUs' -- so an OSM board
+	 * is let in where it is the SM8150's, and EPSS boards as before.
+	 */
+	if (darwin_board()->cpufreq.block == DARWIN_CPUFREQ_EPSS ?
+	    darwin_board()->cpufreq.epss != L3_EPSS + 0x1000 :
+	    darwin_board()->cpufreq.epss != 0x18323000) {
 		tell("llcc: not this SoC (the cores' %s at %#x): left alone\n", layout->name, darwin_board()->cpufreq.epss);
 		return;
 	}
