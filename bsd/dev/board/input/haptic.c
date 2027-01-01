@@ -238,6 +238,53 @@ regs_write(uint8_t reg, const uint8_t *values, unsigned count)
 #define AW8622X_SYSCTRL2        0x44            /* [6] standby: toggle set-then-clear to force it */
 #define AW8622X_SYSCTRL7        0x49            /* [6] gain bypass */
 static bool aw8622x;
+static bool aw8697;                             /* the board's motor is an Awinic AW8697 (haptic-aw8697): seen at
+                                                 * 0x00 as 0x97, its continuous mode on Android's vendor driver's values */
+
+/* ---- Awinic AW8697 (the same family, an older part: chip id 0x97 at register 0x00) --------------------- */
+
+#define A7_ID                   0x00
+#define A7_CHIPID               0x97
+#define A7_SOFT_RESET           0xaa
+#define A7_SYSINT               0x02
+#define A7_SYSCTRL              0x04
+#define A7_GO                   0x05
+#define A7_DATCTRL              0x2b
+#define A7_PWMDBG               0x2e
+#define A7_BSTDBG1              0x31
+#define A7_BSTDBG2              0x32
+#define A7_BSTDBG3              0x33
+#define A7_BSTCFG               0x34
+#define A7_ANADBG               0x35
+#define A7_GLB_STATE            0x46
+#define A7_BST_AUTO             0x47
+#define A7_CONT_CTRL            0x48
+#define A7_F_PRE_H              0x49
+#define A7_F_PRE_L              0x4a
+#define A7_TD_H                 0x4b
+#define A7_TD_L                 0x4c
+#define A7_TSET                 0x4d
+#define A7_R_SPARE              0x5d
+#define A7_ADCTEST              0x66
+#define A7_ZC_THRSH_H           0x72
+#define A7_ZC_THRSH_L           0x73
+#define A7_BEMF_VTHH_H          0x74
+#define A7_BEMF_VTHH_L          0x75
+#define A7_BEMF_VTHL_H          0x76
+#define A7_BEMF_VTHL_L          0x77
+#define A7_BEMF_NUM             0x78
+#define A7_TIME_NZC             0x7a
+#define A7_DRV_LVL              0x7b
+#define A7_DRV_LVL_OV           0x7c
+
+/* OnePlus hotdog's 170 Hz actuator profile (mainline Linux's Awinic AW8697 driver, tested on the phone, and
+ * Android's vendor driver): 24 kHz waveforms, f0 pre 1700 x 260 -> 0x08d6, drive ceiling 60, overdrive 125. */
+#define A7_F0_REG               (1000000000u / (1700u * 260u))
+#define A7_DRV_LVL_MAX          60
+#define A7_DRV_LVL_OVERDRIVE    125
+#define A7_CONT_TD              0x009a
+#define A7_CONT_ZC_THR          0x0ff1
+#define A7_CONT_BRAKE_COUNT     3
 
 #define SYSINT_FAULTS           0xe6            /* boost short circuit and over-voltage, under-voltage, over-current, over-temperature */
 #define HAPTIC_MAX_MS           1000
@@ -298,6 +345,9 @@ healthy(const char *when)
 		give_up("the flags could not be read");
 		return false;
 	}
+	if (aw8697) {
+		return true;            /* (AW8697: the flags are read and cleared; their bits are not decoded here) */
+	}
 	if (flags & (aw8622x ? 0x26 : SYSINT_FAULTS)) {
 		say("haptic: %s: the chip reports 0x%02x:%s%s%s%s%s\n", when, flags, flags & 0x80 ? " BOOST SHORT CIRCUIT" : "",
 		    flags & 0x40 ? " BOOST OVER-VOLTAGE" : "", flags & 0x20 ? " UNDER-VOLTAGE" : "", flags & 0x04 ? " OVER-CURRENT" : "",
@@ -327,6 +377,16 @@ static void
 show_registers(void)
 {
 	unsigned differ = 0;
+
+	if (aw8697) {
+		uint8_t id = 0, state = 0, flags = 0;
+
+		(void)get(A7_ID, &id);
+		(void)get(A7_GLB_STATE, &state);
+		(void)get(A7_SYSINT, &flags);
+		say("haptic: AW8697: chip id 0x%02x, state 0x%02x, flags 0x%02x\n", id, state, flags);
+		return;
+	}
 
 	for (unsigned reg = 0; reg <= 0x7c; reg++) {
 		uint8_t value = 0;
@@ -358,6 +418,14 @@ chip_answers(void)
 	if ((id[0] << 8 | id[1]) == AW_CHIPID) {
 		say("haptic: the chip at %#x is 0x%04x, an AW86927\n", AW_ADDRESS, AW_CHIPID);
 		return true;
+	}
+	{
+		uint8_t id0 = 0;
+		if (regs_read(A7_ID, &id0, 1) && id0 == A7_CHIPID) {
+			aw8697 = true;
+			say("haptic: the chip at %#x is 0x%02x, an AW8697 (0x57/0x58 read 0x%04x)\n", AW_ADDRESS, id0, id[0] << 8 | id[1]);
+			return true;
+		}
 	}
 	{
 		uint8_t id64 = 0;
@@ -416,9 +484,144 @@ unlock(bool open)
 	return true;
 }
 
+/*
+ * The AW8697's writes are acknowledged and not read back: its control bits (GO, the mode fields) clear or
+ * change themselves, as Android's and mainline's regmap writes assume. */
+static bool
+a7_write(uint8_t reg, uint8_t value)
+{
+	if (broken) {
+		return false;
+	}
+	if (!regs_write(reg, &value, 1)) {
+		say("haptic: 0x%02x <- 0x%02x NOT ACKNOWLEDGED\n", reg, value);
+		give_up("a write was not acknowledged");
+		return false;
+	}
+	return true;
+}
+
+static bool
+a7_field(uint8_t reg, uint8_t shift, uint8_t width, uint8_t value)
+{
+	uint8_t old = 0, mask = (uint8_t)(((1u << width) - 1u) << shift);
+
+	if (!get(reg, &old)) {
+		return false;
+	}
+	return a7_write(reg, (uint8_t)((old & ~mask) | ((value << shift) & mask)));
+}
+
+static bool
+a7_wait_standby(unsigned ms)
+{
+	uint64_t until = now_us() + ms * 1000ull;
+
+	for (;;) {
+		uint8_t state = 0xff;
+
+		if (!get(A7_GLB_STATE, &state)) {
+			return false;
+		}
+		if ((state & 0x0f) == 0) {
+			return true;
+		}
+		if (now_us() >= until) {
+			return false;
+		}
+		wait_ms(2);
+	}
+}
+
+static bool
+a7_stop(void)
+{
+	uint8_t go = 0x00;
+
+	if (!regs_write(A7_GO, &go, 1)) {
+		give_up("the stop was not acknowledged");
+		return false;
+	}
+	if (!a7_wait_standby(250)) {
+		say("haptic: the AW8697 did not stop cleanly, forcing standby\n");
+	}
+	return a7_field(A7_SYSCTRL, 0, 1, 1);    /* standby */
+}
+
+static uint8_t
+a7_drive_for_gain(uint8_t gain)
+{
+	unsigned drive = ((unsigned)gain * A7_DRV_LVL_MAX + 127) / 128;
+
+	return (uint8_t)(drive == 0 ? 1 : drive > A7_DRV_LVL_MAX ? A7_DRV_LVL_MAX : drive);
+}
+
+/* Continuous mode at `drive' 1..60: mainline Linux's aw8697_play_continuous() on the 170 Hz profile. */
+static bool
+a7_play(uint8_t drive)
+{
+	uint16_t f0 = (uint16_t)A7_F0_REG;
+	uint8_t sysint = 0, go = 0x01;
+
+	if (!a7_stop()) {
+		return false;
+	}
+	if (!a7_field(A7_SYSCTRL, 2, 2, 2) || !a7_field(A7_SYSCTRL, 0, 2, 0)) {     /* continuous mode, boost and work off */
+		return false;
+	}
+	if (!get(A7_SYSINT, &sysint)) {           /* (reading clears a latched interrupt) */
+		return false;
+	}
+	if (!a7_field(A7_DATCTRL, 6, 2, 3) || !a7_field(A7_DATCTRL, 5, 1, 1)) {     /* 1 kHz FC, LPF on */
+		return false;
+	}
+	if (!a7_write(A7_CONT_CTRL, 0x89) ||                                    /* zero-cross, close playback, auto brake */
+	    !a7_write(A7_F_PRE_H, (uint8_t)(f0 >> 8)) || !a7_write(A7_F_PRE_L, (uint8_t)f0) ||
+	    !a7_write(A7_TD_H, (uint8_t)(A7_CONT_TD >> 8)) || !a7_write(A7_TD_L, (uint8_t)A7_CONT_TD) ||
+	    !a7_write(A7_TSET, 0x12) ||
+	    !a7_write(A7_ZC_THRSH_H, (uint8_t)(A7_CONT_ZC_THR >> 8)) || !a7_write(A7_ZC_THRSH_L, (uint8_t)A7_CONT_ZC_THR) ||
+	    !a7_write(A7_BEMF_VTHH_H, 0x10) || !a7_write(A7_BEMF_VTHH_L, 0x08) ||
+	    !a7_write(A7_BEMF_VTHL_H, 0x03) || !a7_write(A7_BEMF_VTHL_L, 0xf8) ||
+	    !a7_field(A7_BEMF_NUM, 0, 4, A7_CONT_BRAKE_COUNT) || !a7_write(A7_TIME_NZC, 0x23) ||
+	    !a7_write(A7_DRV_LVL, drive) || !a7_write(A7_DRV_LVL_OV, A7_DRV_LVL_OVERDRIVE)) {
+		return false;
+	}
+	if (!regs_write(A7_GO, &go, 1)) {
+		give_up("the start was not acknowledged");
+		return false;
+	}
+	return true;
+}
+
+static bool
+a7_configure(void)
+{
+	say("haptic: the AW8697's configuration is written (OnePlus hotdog's 170 Hz profile)\n");
+	if (!a7_write(A7_ID, A7_SOFT_RESET)) {
+		return false;
+	}
+	wait_ms(3);
+	if (!a7_stop()) {
+		return false;
+	}
+	if (!a7_field(A7_PWMDBG, 5, 2, 2) ||                                    /* 24 kHz */
+	    !a7_write(A7_BSTDBG1, 0x30) || !a7_write(A7_BSTDBG2, 0xeb) || !a7_write(A7_BSTDBG3, 0xd4) ||
+	    !a7_write(A7_TSET, 0x12) || !a7_write(A7_R_SPARE, 0x68) ||
+	    !a7_field(A7_ANADBG, 2, 2, 3) ||                                    /* 4.65 A */
+	    !a7_field(A7_BSTCFG, 0, 3, 5) ||                                    /* 3.5 A peak */
+	    !a7_field(A7_BST_AUTO, 2, 1, 0) ||
+	    !a7_field(A7_ADCTEST, 6, 1, 1)) {
+		return false;
+	}
+	return healthy("after the configuration");
+}
+
 static bool
 configure(void)
 {
+	if (aw8697) {
+		return a7_configure();
+	}
 	if (aw8622x) {
 		uint8_t sysctrl2 = 0, sysctrl7 = 0, softrst = 0xaa;
 		say("haptic: AW8622x configuration (Linux aw86224.c): soft reset, standby toggle, "
@@ -477,7 +680,7 @@ wait_standby_until(uint64_t until)
 		uint8_t state = 0xff;
 		bool late = now_us() >= until;  /* (before the look: one after the limit is still taken) */
 
-		if (!get(AW_GLBRD5, &state)) {
+		if (!get(aw8697 ? A7_GLB_STATE : AW_GLBRD5, &state)) {
 			return false;
 		}
 		states_seen |= 1u << (state & 0x0f);
@@ -628,6 +831,17 @@ play_effect(unsigned effect)
 	uint64_t began = mach_absolute_time(), ended, started;
 	bool done;
 
+	if (aw8697) {
+		uint8_t drive = A7_DRV_LVL_MAX;
+
+		/* (there are no Android waveforms: continuous mode at the drive ceiling for 100 ms) */
+		say("haptic: AW8697 continuous mode at drive level %u for 100 ms\n", drive);
+		if (!a7_play(drive)) {
+			return false;
+		}
+		wait_ms(100);
+		return a7_stop() && healthy("after playing");
+	}
 	say("haptic: waveform %u is played once, at Android's gain %#x\n", effect, android_regs[AW_PLAYCFG2]);
 	if (!wait_standby(250) || !put(AW_PLAYCFG3, 0x04) || !put(AW_WAVCFG1, (uint8_t)effect) || !put(AW_WAVCFG2, 0x00) ||
 	    !put(AW_WAVCFG9, 0x00) || !put(AW_PLAYCFG2, android_regs[AW_PLAYCFG2]) || !healthy("before playing")) {
@@ -788,6 +1002,11 @@ start_waveform(unsigned waveform, bool forever, uint8_t gain)
 	uint8_t go = 0x01;
 
 	staged = false;
+	if (aw8697) {
+		(void)waveform;
+		(void)forever;
+		return a7_play(a7_drive_for_gain(gain));
+	}
 	if (!put(AW_PLAYCFG3, 0x04) || !put(AW_WAVCFG1, (uint8_t)waveform) || !put(AW_WAVCFG2, 0x00) ||
 	    !put(AW_WAVCFG9, forever ? 0xf0 : 0x00) || !put(AW_PLAYCFG2, gain)) {
 		return false;
@@ -804,6 +1023,9 @@ stop_waveform(void)
 {
 	uint8_t stop = 0x02;
 
+	if (aw8697) {
+		return a7_stop();
+	}
 	if (!regs_write(AW_PLAYCFG4, &stop, 1) || !wait_standby(50)) {
 		give_up("it does not stop");
 		return false;
@@ -832,6 +1054,10 @@ start_tap(uint8_t gain)
 {
 	uint8_t go = 0x01;
 
+	if (aw8697) {
+		staged = false;
+		return a7_play(a7_drive_for_gain(gain));
+	}
 	if (!staged) {
 		return start_waveform(tap_waveform, false, gain);
 	}
@@ -854,7 +1080,7 @@ chip_state(void)
 {
 	uint8_t state = 0xff;
 
-	return get(AW_GLBRD5, &state) ? state & 0x0f : 0xff;
+	return get(aw8697 ? A7_GLB_STATE : AW_GLBRD5, &state) ? state & 0x0f : 0xff;
 }
 
 /*
@@ -957,7 +1183,7 @@ serve(void)
 				followed = now;
 				heard_peak = 0;
 				if (peak != 0 && (gain > playing_gain + 8 || gain + 8 < playing_gain)) {
-					if (!put(AW_PLAYCFG2, gain)) {
+					if (aw8697 ? !a7_play(a7_drive_for_gain(gain)) : !put(AW_PLAYCFG2, gain)) {
 						break;
 					}
 					playing_gain = gain;
@@ -993,7 +1219,7 @@ serve(void)
 				break;
 			}
 		}
-		if (state == STILL && !staged && !active && !broken) {
+		if (!aw8697 && state == STILL && !staged && !active && !broken) {
 			stage_tap();
 		}
 		/* a look every 4 ms, or at once when haptic_write() has something to decide */
@@ -1045,7 +1271,9 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 	} else {
 		show_registers();
 		if (level >= 3 && configure()) {
-			if (!load_waveforms()) {
+			bool loaded = aw8697 || load_waveforms();
+
+			if (!loaded) {
 				if (level >= 4 && !broken) {
 					say("haptic: Android's waveforms are not in the chip's RAM: nothing is played (not whatever the RAM "
 					    "holds after the chip's reset)\n");
@@ -1075,9 +1303,10 @@ darwin_haptic_init(void)
 	if (!PE_parse_boot_argn("haptic", &level, sizeof(level)) || level == 0) {
 		return;
 	}
-	if (!darwin_board_has(DARWIN_HAS_HAPTIC_AW86927)) {
+	aw8697 = darwin_board_has(DARWIN_HAS_HAPTIC_AW8697);
+	if (!aw8697 && !darwin_board_has(DARWIN_HAS_HAPTIC_AW86927)) {
 		/* every address below is one phone's: not on a board that does not say it is wired the same */
-		say("haptic: disabled: this board's board.dts lists no \"haptic-aw86927\"\n");
+		say("haptic: disabled: this board's board.dts lists no \"haptic-aw86927\" or \"haptic-aw8697\"\n");
 		level = 0;
 		return;
 	}

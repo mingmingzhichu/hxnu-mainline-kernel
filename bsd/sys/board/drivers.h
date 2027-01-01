@@ -106,6 +106,8 @@ void darwin_imu_quiesce(void);
 void darwin_goodix_quiesce(void);
 void darwin_fts_quiesce(void);
 void darwin_synaptics_quiesce(void);
+void darwin_synaptics_rmi4_init(void);  /* touchscreen=1: a Synaptics RMI4 touch controller on I2C (feature touch-rmi4) */
+void darwin_synaptics_rmi4_quiesce(void);
 void darwin_ft5x06_quiesce(void);
 void darwin_touch_spi_quiesce(void);
 void darwin_torch_quiesce(void);

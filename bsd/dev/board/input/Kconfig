@@ -45,6 +45,16 @@ config TOUCH_SYNAPTICS
 	  bitbanged (bsd/dev/board/input/synaptics.c, the board's "touch-synaptics"). No firmware is uploaded: the
 	  chip boots its own flash.
 
+config TOUCH_RMI4
+	bool "Synaptics RMI4 (S3706 family) touch screens on I2C"
+	default y
+	select QCOM_TLMM
+	select QCOM_RPMH
+	help
+	  A Synaptics RMI4 controller (function 12 2D sensor, S3706 family, OnePlus 7T) on two of the SoC's pins as I2C,
+	  driven by hand (bsd/dev/board/input/synaptics_rmi4.c, the board's "touch-rmi4" and touch-i2c { }). No firmware
+	  is uploaded.
+
 config TOUCH_FT5X06
 	bool "FocalTech FT5x06-family touch screens on I2C"
 	default y

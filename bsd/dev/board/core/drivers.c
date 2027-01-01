@@ -42,6 +42,12 @@ touch_controller_init(void)
 		} else {
 			darwin_say("touch: this board's Synaptics TCM touch screen has no driver in this kernel (CONFIG_TOUCH_SYNAPTICS)\n");
 		}
+	} else if (darwin_board_has(DARWIN_HAS_TOUCH_RMI4)) {
+		if (CONFIG_TOUCH_RMI4) {
+			darwin_synaptics_rmi4_init();
+		} else {
+			darwin_say("touch: this board's Synaptics RMI4 touch screen has no driver in this kernel (CONFIG_TOUCH_RMI4)\n");
+		}
 	} else if (darwin_board_has(DARWIN_HAS_TOUCH_FT5X06)) {
 		if (CONFIG_TOUCH_FT5X06) {
 			darwin_ft5x06_init();
@@ -262,6 +268,7 @@ static const struct {
 	PUT_AWAY(goodix),              /* the touch controllers: the polling stopped, the chip powered off, if it was powered up ... */
 	PUT_AWAY(fts),
 	PUT_AWAY(synaptics),
+	PUT_AWAY(synaptics_rmi4),          /* the RMI4 controller on I2C: polling stopped, powered off, bus pins as found */
 	PUT_AWAY(ft5x06),              /* ... this one's bus's pins given back as they were found */
 	PUT_AWAY(touch_spi),
 	PUT_AWAY(torch),               /* the flashlight off, if it was lit */

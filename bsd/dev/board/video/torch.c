@@ -847,8 +847,8 @@ torch_thread(__unused void *parameter, __unused wait_result_t result)
 
 			wait_ms(50);
 			(void)get(&flash, FLASH_INT_RT_STS, &rt);
-			(void)get(&flash, FLASH_STATUS1, &s1);
-			(void)get(&flash, FLASH_STATUS2, &s2);
+			(void)get(&flash, flash_layout.status1, &s1);
+			(void)get(&flash, flash_layout.status2, &s2);
 			(void)get(&flash, flash_layout.chan_en, &en);
 			(void)get(&flash, flash_layout.module_en, &module);
 			(void)spmi_read(&flash, flash_layout.timer0, timers, 4);

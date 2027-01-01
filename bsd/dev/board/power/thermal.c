@@ -31,7 +31,7 @@
  *   thermal=1          (the default) looking only: a "tl: h" line a look, the hottest reading logged every
  *                      ten seconds, nothing written
  *   thermal=2          held back as above
- *   th_trip=N th_clear=N th_critical=N   in tenths of a degree (default 700, 620, 950)
+ *   th_trip=N th_clear=N th_critical=N   in tenths of a degree (default 900, 820, 1000)
  *   th_period_ms=N     how often it looks (default 1000)
  *   th_battery=N       the battery's temperature, in whole degrees, from which the trip is 70.0 C at most and the clear
  *                      point 62.0 (default 43; 0: whatever the battery's is)
@@ -84,13 +84,13 @@ static const struct cpufreq_hw_layout *layout = &cpufreq_hw_layouts[DARWIN_CPUFR
 
 static const struct darwin_board *this_board;      /* (darwin_board(), looked up once) */
 static uint32_t mode = 1;
-static struct th_policy policy = { 700, 620, 950 };
+static struct th_policy policy = { 900, 820, 1000 };
 /*
  * The policy the thread holds to: the last one that was in order (clear < trip < critical). root may tune the three
  * in any order -- a trip lowered before its clear is, for a moment, under it -- and meanwhile the last good one
  * stays in force rather than a muddle of both.
  */
-static struct th_policy in_force = { 700, 620, 950 };
+static struct th_policy in_force = { 900, 820, 1000 };
 /* No threshold above this, from a boot-arg or from root: the critical step is what keeps a phone that runs away
  * from cooking itself, and a critical of 150 C would be none (silicon's junction limit is about 125 C). */
 #define TH_THRESHOLD_MOST       1250
@@ -430,7 +430,7 @@ darwin_thermal_init(void)
 	if (policy.clear < 0 || policy.clear >= policy.trip || policy.trip >= policy.critical || policy.critical > TH_THRESHOLD_MOST) {
 		say("thermal: 0 <= th_clear < th_trip < th_critical <= %d does not hold (%d, %d, %d): the defaults\n",
 		    TH_THRESHOLD_MOST, policy.clear, policy.trip, policy.critical);
-		policy = (struct th_policy){ 700, 620, 950 };
+		policy = (struct th_policy){ 900, 820, 1000 };
 	}
 	in_force = policy;
 	for (unsigned c = 0; c < TH_CONTROLLERS; c++) {
