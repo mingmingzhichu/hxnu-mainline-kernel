@@ -117,7 +117,7 @@ def collect():
         names = [a or b for a, b in READ.findall(text)]
         if names:
             lines = comment_lines(text)
-            found[str(path.relative_to(ROOT))] = {name: describe(name, lines) for name in sorted(set(names))}
+            found[path.relative_to(ROOT).as_posix()] = {name: describe(name, lines) for name in sorted(set(names))}
     for patch in sorted(PATCHES.glob('*.patch')):
         file, added = None, {}
         for line in patch.read_text(errors='replace').split('\n'):
