@@ -24,8 +24,9 @@
 	// gpu-a660        an Adreno of the A660 family (642, 642L, 643, 660 ...) behind a GMU (gpu=1); needs gpu { }
 	// and these, each a driver of one part wired the way one phone has it -- list one only if your phone
 	// has that part on the same pins and bus (bsd/dev/board/core/board.h, doc/drivers/drivers.md):
-	// touch-goodix, touch-ft3658u, touch-spi, touch-synaptics, touch-ft5x06, speaker-aw88261, haptic-aw86927, imu-lsm6dso, imu-bmi160, torch-pm8350c,
-	// camera-sm7325, wifi-wcn6750, mic-wcd938x, modem-sm7325, bluetooth-wcn-uart, bluetooth-wcn6750
+	// touch-goodix, touch-ft3658u, touch-spi, touch-synaptics, touch-ft5x06, touch-rmi4, speaker-aw88261, speaker-tfa9874,
+	// haptic-aw86927, haptic-aw8697, imu-lsm6dso, imu-bmi160, torch-pm8350c, torch-pm8150l, camera-sm7325, wifi-wcn6750,
+	// wifi-wcn3990, mic-wcd938x, modem-sm7325, bluetooth-wcn-uart, bluetooth-wcn6750
 	// doc/features.md has what each needs written down first; tools/boards.py status NAME says it for
 	// this board.
 	features = <>;
@@ -42,7 +43,16 @@
 		// restore = <307>;             // qcom,mdss-brightness-init-level: the panel is left at this for the loader
 		// bytes = <2>;                 // 2 when max is above 255
 		// byte-order = "msb-first";    // "msb-first" when the node has qcom,mdss-dsi-bl-inverted-dbv, else "lsb-first"
+		// hz = <90>;                   // optional: 90 when the panel takes the DCS timing switch to its 90 Hz timing@1
+		//                              // at start (F0 5A 5A; 60 10; F0 A5 A5); panel_hz= overrides; left out: as left
 	};
+
+	// The battery's gauge model (bsd/dev/board/power/battery_core.h), when the built-in one is not this cell's.
+	// battery {
+		// r-mohm = <225>;              // cell and path resistance, milliohms; left out: 80
+		// agree-tenths = <150>;        // how far the gauge is believed from the voltage estimate, tenths of a percent;
+		//                              // left out: 250
+	// };
 
 	// Holding the processors back when hot (doc/drivers/thermal.md). Leave the section out until thermal { } and
 	// cpufreq { } are in the SoC file.

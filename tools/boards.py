@@ -907,6 +907,8 @@ def load(problems=None):
                 problems.add(f'{rel} [wifi]', 'radio_model: 0 (a WCN6750 on the SoC\'s own bus), 1 (a WCN6855 on PCIe) or 2 (a WCN3990 on the modem\'s DSP)')
             if radio.get('early_pool_mb', 0) > 512:
                 problems.add(f'{rel} [wifi]', 'early_pool_mb is in megabytes: some tens')
+            if radio['radio_model'] == 2 and ('dsp_memory' not in radio or 'dsp_memory_size' not in radio):
+                problems.add(f'{rel} [wifi]', 'a WCN3990 (radio_model 2) runs on the modem\'s DSP: dsp_memory and dsp_memory_size name its reserved memory')
             if ('dsp_memory' in radio) != ('dsp_memory_size' in radio) or radio.get('dsp_memory', 0x1000) & 0xfff or \
                     radio.get('dsp_memory_size', 0x1000) & 0xfff or 0 in (radio.get('dsp_memory', 1), radio.get('dsp_memory_size', 1)):
                 problems.add(f'{rel} [wifi]', 'dsp_memory and dsp_memory_size go together: an address and a size in whole pages')
@@ -1149,9 +1151,10 @@ def table_text(socs, boards):
             out.append(f'\t\t.smmu = {{ .apps = {soc["smmu"]["apps"]:#010x}{streams} }},')
         ipc = soc.get('ipc')
         if ipc:
-            out.append(f'\t\t.ipc = {{ .aoss = {ipc["aoss"]:#010x}, .apcs = {ipc.get("apcs", 0):#010x}, .ipcc = {ipc["ipcc"]:#010x}, .smem = {ipc["smem"]:#010x}, '
+            out.append(f'\t\t.ipc = {{ .aoss = {ipc["aoss"]:#010x}, .ipcc = {ipc["ipcc"]:#010x}, .smem = {ipc["smem"]:#010x}, '
                        f'.smem_size = {ipc["smem_size"]:#x}, .smem_lock = {ipc["smem_lock"]:#010x}' +
-                       (f', .ipcc_interrupt = {ipc["ipcc_interrupt"]}' if 'ipcc_interrupt' in ipc else '') + ' },')
+                       (f', .ipcc_interrupt = {ipc["ipcc_interrupt"]}' if 'ipcc_interrupt' in ipc else '') +
+                       (f', .apcs = {ipc["apcs"]:#010x}' if ipc.get("apcs", 0) else '') + ' },')
         if 'ipa' in soc:
             out.append('\t\t.ipa = { ' + ', '.join(f'.{key} = {soc["ipa"][key]:#010x}' for key in SOC_SCHEMA['ipa']) + ' },')
         rpmh = soc.get('rpmh')

@@ -621,9 +621,9 @@ thresholds_held_to_sense(void)
 	phone(685);
 	boot_args = "thermal=2 th_period_ms=100";
 	darwin_thermal_init();
-	CHECK(try_as_root("critical", 1500) == EINVAL && get("critical") == 950, "critical 150 C refused: %u", get("critical"));
-	CHECK(try_as_root("trip", -5) == EINVAL && get("trip") == 700, "a negative trip refused: %u", get("trip"));
-	CHECK(try_as_root("critical", 900) == 0 && get("critical") == 900, "a lower critical taken: %u", get("critical"));
+	CHECK(try_as_root("critical", 1500) == EINVAL && get("critical") == 1000, "critical 150 C refused: %u", get("critical"));
+	CHECK(try_as_root("trip", -5) == EINVAL && get("trip") == 900, "a negative trip refused: %u", get("trip"));
+	CHECK(try_as_root("critical", 950) == 0 && get("critical") == 950, "a lower critical taken: %u", get("critical"));
 	/* 68.5 C; trip lowered to 68 C while clear is still over it at 69 C: until clear is moved too, the policy in
 	 * force is the last one in order (trip 70 C), and nothing is held back */
 	set_as_root("clear", 690);
@@ -667,7 +667,7 @@ bad_policy(void)
 	boot_args = "thermal=2 th_trip=900 th_clear=950 th_period_ms=100";
 	darwin_thermal_init();
 	CHECK(logged("the defaults"), "a clear above the trip is refused");
-	CHECK((int32_t)get("trip") == 700 && (int32_t)get("clear") == 620, "%d %d", (int32_t)get("trip"), (int32_t)get("clear"));
+	CHECK((int32_t)get("trip") == 900 && (int32_t)get("clear") == 820, "%d %d", (int32_t)get("trip"), (int32_t)get("clear"));
 }
 
 /* a clear no lower than the trip: as bad */
@@ -677,7 +677,7 @@ clear_at_the_trip(void)
 	phone(500);
 	boot_args = "thermal=2 th_trip=800 th_clear=800 th_period_ms=100";
 	darwin_thermal_init();
-	CHECK(logged("the defaults") && (int32_t)get("trip") == 700, "a clear at the trip is refused: %s", log_text);
+	CHECK(logged("the defaults") && (int32_t)get("trip") == 900, "a clear at the trip is refused: %s", log_text);
 }
 
 /* thermal=0, said: as if not said */

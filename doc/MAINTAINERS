@@ -599,6 +599,7 @@ TOUCH SCREENS
 F:	bsd/dev/board/input/goodix.c
 F:	bsd/dev/board/input/fts.c
 F:	bsd/dev/board/input/synaptics.c
+F:	bsd/dev/board/input/synaptics_rmi4.c
 F:	bsd/dev/board/input/fts_protocol.h
 F:	bsd/dev/board/input/touch_spi.c
 F:	bsd/dev/board/input/touch_spi_bus.h
@@ -624,6 +625,8 @@ K:	touch-goodix, touch-ft3658u, touch-spi, touch-synaptics, touch-ft5x06; touchs
 WI-FI AND THE NETWORK
 F:	bsd/dev/board/net/wifi.c
 F:	bsd/dev/board/net/wifi.h
+F:	bsd/dev/board/net/wcn3990.c
+F:	bsd/dev/board/net/wcn3990_*.h
 F:	bsd/dev/board/net/wifi_files.c
 F:	bsd/dev/board/net/wifi_log.c
 F:	bsd/dev/board/net/wifi_memory.c
@@ -637,6 +640,7 @@ F:	iokit/Kernel/MiniIONetworkStack.cpp
 F:	bsd/sys/board/lx.h
 F:	bsd/sys/board/net.h
 F:	bsd/sys/board/sta.h
+F:	bsd/sys/board/ap.h
 F:	makedefs/lx/src/lx_80211.c
 F:	makedefs/lx/src/lx_80211.h
 F:	makedefs/lx/src/lx_mlme.c
@@ -653,4 +657,4 @@ T:	tests/lx_test.c
 T:	tests/lx_base_test.c
 T:	tests/lx_wpa_test.c
 D:	doc/drivers/drivers.md
-K:	wifi-wcn6750; wifi=
+K:	wifi-wcn6750, wifi-wcn3990; wifi=, wcn3990_step=
