@@ -78,9 +78,7 @@ IOReturn GsiGpuNewUserClient(IOService * provider, task_t owningTask, void * sec
 
 static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
 
-/* boot-args gpu_plugin= and gpu_class=: the GPU's plug-in under other names, in an image made with them; empty: ours
- * (also on a phone: a root packed before the plug-in's name changed keeps its /System/Library/Extensions entry under
- * the old one, and MetalPluginName has to name a bundle that is there) */
+/* boot-args gpu_plugin= and gpu_class=: the GPU's plug-in under other names, in an image made with them; empty: ours */
 static char gPluginName[64], gPluginClass[64];
 
 /* the two the service names, and the only ones it takes (setProperties) */
@@ -264,6 +262,8 @@ MiniIOAcceleratorStart(IOService * provider)
 	}
 	renderer = onProcessor == 1 ? "processor" : onProcessor == 0 ? "GPU" : "GPU or processor";
 	gAcceleratorTakesProperties = hasMetal;
+	/* (also on a phone: a root packed before the plug-in's name changed keeps its /System/Library/Extensions entry
+	 * under the old name, and MetalPluginName has to name a bundle that is there) */
 	PE_parse_boot_arg_str("gpu_plugin", gPluginName, sizeof(gPluginName));
 	PE_parse_boot_arg_str("gpu_class", gPluginClass, sizeof(gPluginClass));
 #if DARWIN_GSI
