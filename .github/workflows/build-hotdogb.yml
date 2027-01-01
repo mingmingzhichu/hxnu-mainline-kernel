@@ -49,16 +49,16 @@ jobs:
         run: boot/loader/build.sh
         continue-on-error: true
 
-      - name: Show kernel
+      - name: Collect artifacts
         run: |
-          ls -la "$GITHUB_WORKSPACE/../xnu-12377-darwin/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"
+          mkdir -p "$GITHUB_WORKSPACE/build/artifacts"
+          cp "$GITHUB_WORKSPACE/../xnu-12377-darwin/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837" build/artifacts/
+          cp boot/loader/loader.efi build/artifacts/ 2>/dev/null || true
+          ls -la build/artifacts
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: hotdogb-kernel
-          path: |
-            ${{ github.workspace }}/../xnu-12377-darwin/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
-            boot/loader/loader.efi
-            boot/loader/platforms.h
+          path: build/artifacts/*
           if-no-files-found: error
