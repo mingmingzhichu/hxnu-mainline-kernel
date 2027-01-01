@@ -42,11 +42,6 @@ jobs:
           exit 1
       - name: make check
         run: make check
-      - name: Debug docs diff
-        if: failure()
-        run: |
-          python3 tools/bootargs.py > /tmp/gen.md || true
-          diff -u doc/boot/boot-args.md /tmp/gen.md | head -120 || true
       - name: The kernel sources assemble and export back unchanged
         run: makedefs/verify.sh
       - name: The kernel files HackiOS adds compile (syntax, types and formats only)
