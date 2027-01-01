@@ -122,8 +122,8 @@ struct darwin_board {
 		 * is fetched from), the control path whose flush makes a new address take at the next refresh (CTL_FLUSH, the
 		 * pipe's bit), and the length of the firmware's reservation the framebuffer begins (board: screen
 		 * flip-region): room for frames shown by address. 0: not known, frames are written into the one buffer */
-		uint32_t scanout_pipe, ctl0;
-		uint32_t scanout_flush_bit;
+		uint32_t scanout_pipe, scanout_pipe2, ctl0;
+		uint32_t scanout_flush_bit, scanout_flush_bit2;
 		uint32_t flip_region;
 	} display;
 

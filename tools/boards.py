@@ -99,7 +99,7 @@ SOC_SCHEMA = {
                'dispcc_mdss_gdscr': (int, False), 'dispcc_mdss_ahb_cbcr': (int, False),
                'dispcc_mdss_pclk0_cbcr': (int, False), 'dispcc_mdss_mdp_cbcr': (int, False)},
     'display': {'dsi0': (int, True), 'intf1': (int, False), 'scanout_pipe': (int, False), 'scanout_flush_bit': (int, False),
-                'ctl0': (int, False)},
+                'scanout_pipe2': (int, False), 'scanout_flush_bit2': (int, False), 'ctl0': (int, False)},
     'thermal': {'tsens': ([int], True)},
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
@@ -1071,7 +1071,9 @@ def table_text(socs, boards):
             d = soc['display']
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
-                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
+                       f'.scanout_pipe2 = {d.get("scanout_pipe2", 0):#010x}, '
+                       f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, '
+                       f'.scanout_flush_bit2 = {d.get("scanout_flush_bit2", 0)}, .flip_region = {flip:#x} }},')
         kind = {'dcs': 'DARWIN_BACKLIGHT_DCS', 'soft': 'DARWIN_BACKLIGHT_SOFT'}.get(light.get('type'), 'DARWIN_BACKLIGHT_NONE')
         if dcs:
             out += [

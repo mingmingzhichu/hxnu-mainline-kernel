@@ -265,6 +265,9 @@ public:
 	volatile uint32_t * fCtlRegs;
 	volatile uint32_t * fIntfRegs;
 	uint32_t        fPipePhys, fCtlPhys, fIntfPhys, fIntfIndex;
+	/* a second source pipe for a panel in two halves (each with its mixer and DSC encoder) */
+	volatile uint32_t * fPipe2Regs;
+	uint32_t        fPipe2Phys, fPipe2Off, fFlipBit2;
 	IOMemoryDescriptor * fFlipMemory[FLIP_BUFFERS];
 	uint32_t        fFlipBit;
 	uint32_t        fStatFlips, fStatFlipsOver, fStatUnderruns, fFlipChecks, fStatFlushPending;

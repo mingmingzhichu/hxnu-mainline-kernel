@@ -294,6 +294,10 @@ static TUNABLE(uint32_t, gScanout, "fb_scanout", 1);
 static TUNABLE(uint32_t, gPlanes, "fb_planes", 1);
 #define PLANE_SQUARE            96
 #define INTF_INTR_CLEAR         0x1c8
+#define CTL_DSC_FLUSH           0x104                   /* (dpu_hw_ctl.c: CTL_DSC_FLUSH, a bit per DSC encoder: DSC_0 bit 0) */
+#define CTL_FLUSH_LM0           (1u << 6)               /* (dpu_hw_ctl.c: mixer_tbl LM_0, LM_1 = bits 6, 7) */
+#define CTL_FLUSH_MASK_CTL      (1u << 17)              /* (the control block's own bit, set with a mixer) */
+#define CTL_FLUSH_DSC           (1u << 22)              /* (DSC_IDX: CTL_DSC_FLUSH's bits) */
 #define CTL_INTF_FLUSH          0x110
 #define CTL_FLUSH_INTF          (1u << 31)              /* (dpu_hw_ctl.c: INTF_IDX, with CTL_INTF_FLUSH's bit for the interface) */
 /*
@@ -1084,6 +1088,36 @@ IOMobileFramebuffer::flipStart(void)
 			return;
 		}
 	}
+	fPipe2Regs = NULL;
+	fPipe2Phys = fPipe2Off = fFlipBit2 = 0;
+	{
+		const uint32_t base = (uint32_t) vinfo.v_physaddr;
+
+		if (board->display.scanout_pipe2 != 0 && board->display.scanout_pipe2 != board->display.scanout_pipe) {
+			volatile uint32_t * r = (volatile uint32_t *) mapPhysical(board->display.scanout_pipe2, 0x1000, kIOMapInhibitCache);
+
+			if (r != NULL) {
+				uint32_t fetched2, size2, xy2;
+
+				darwin_mmio_watch("the second scanout pipe's SRC0_ADDR", board->display.scanout_pipe2 + SSPP_SRC0_ADDR);
+				fetched2 = r[SSPP_SRC0_ADDR / 4];
+				size2 = r[SSPP_SRC_SIZE / 4];
+				xy2 = r[SSPP_SRC_XY / 4];
+				darwin_mmio_watch(NULL, 0);
+				if (fetched2 >= base && fetched2 < base + 0x4000000u) {
+					fPipe2Regs = r;
+					fPipe2Phys = board->display.scanout_pipe2;
+					fPipe2Off = fetched2 - base;
+					fFlipBit2 = board->display.scanout_flush_bit2;
+					IOLog("MiniIOMobileFramebuffer: flipping: a second pipe at %#x fetches %#x (offset %#x, size %#x, xy %#x): the frame is flushed through both (bits %u and %u)\n",
+					    fPipe2Phys, fetched2, fPipe2Off, size2, xy2, board->display.scanout_flush_bit, fFlipBit2);
+				} else {
+					IOLog("MiniIOMobileFramebuffer: flipping: the second pipe at %#x fetches %#x (size %#x xy %#x), not the framebuffer at %#x: left alone\n",
+					    board->display.scanout_pipe2, fetched2, size2, xy2, base);
+				}
+			}
+		}
+	}
 	fIntfRegs = board->display.intf != 0 ? (volatile uint32_t *) mapPhysical(board->display.intf, 0x1000, kIOMapInhibitCache) : NULL;
 	if (fIntfRegs != NULL && intfIsDpu5(board->display.intf)) {
 		tearSetup(fIntfRegs, fPanelHeight);
@@ -1179,7 +1213,9 @@ IOMobileFramebuffer::flipStart(void)
 		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
 	}
 	fFlushMask = 1u << fFlipBit;
-	if (gPlanes != 0 && fScanoutOK) {
+	if (fPipe2Regs != NULL) {
+		IOLog("MiniIOMobileFramebuffer: planes: the panel is scanned out by two pipes (its two halves): one layer at a time\n");
+	} else if (gPlanes != 0 && fScanoutOK) {
 		planesStart();
 	}
 }
@@ -1550,8 +1586,13 @@ IOMobileFramebuffer::flipSettle(void)
 			    "again\n", fFlipChecks, fFrontSurface != NULL ? "the window server's surface" : "a buffer of this driver's");
 			pipeUnscaled();
 			fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[0];
+			if (fPipe2Regs != NULL) {
+				fPipe2Regs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[0] + fPipe2Off;
+				fCtlRegs[CTL_DSC_FLUSH / 4] = 3u;
+			}
 			fCtlRegs[CTL_INTF_FLUSH / 4] = 1u << fIntfIndex;
-			fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF;
+			fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF |
+			    (fPipe2Regs != NULL ? ((1u << fFlipBit2) | CTL_FLUSH_LM0 | (CTL_FLUSH_LM0 << 1) | CTL_FLUSH_MASK_CTL | CTL_FLUSH_DSC) : 0);
 			if (gDpu5Start) {
 				fCtlRegs[CTL_START / 4] = 1;
 			}
@@ -1583,16 +1624,31 @@ IOMobileFramebuffer::flipBack(void)
 /* the new address into the pipe and its flush: the pipe's bit and the interface's (a video interface takes the flush at
  * its frame start: dpu_encoder_phys_vid flushes its interface with every frame, CTL_INTF_FLUSH first, then CTL_FLUSH) */
 static inline void
-flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhys, uint32_t ctlPhys, uint64_t address, uint32_t bits,
-    uint32_t intf)
+flushAddress(volatile uint32_t * pipe, volatile uint32_t * pipe2, volatile uint32_t * ctl, uint32_t pipePhys, uint32_t pipe2Phys,
+    uint32_t ctlPhys, uint64_t address, uint64_t address2, uint32_t bits, uint32_t bit2, uint32_t intf, bool pair)
 {
+	uint32_t flush;
+
 	__builtin_arm_dsb(0xf); /* (the frame in memory before the pipe is told to fetch it) */
 	darwin_mmio_watch("the scanout pipe's SRC0_ADDR", pipePhys + SSPP_SRC0_ADDR);
 	pipe[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
+	if (pair) {
+		darwin_mmio_watch("the second scanout pipe's SRC0_ADDR", pipe2Phys + SSPP_SRC0_ADDR);
+		pipe2[SSPP_SRC0_ADDR / 4] = (uint32_t) address2;
+	}
 	darwin_mmio_watch("ctl0 CTL_INTF_FLUSH", ctlPhys + CTL_INTF_FLUSH);
 	ctl[CTL_INTF_FLUSH / 4] = 1u << intf;
+	flush = bits | CTL_FLUSH_INTF;
+	if (pair) {
+		/* (a 1080-wide DSC panel in two 540-wide halves, each with its own pipe, mixer and DSC encoder (SM8150's DPU 5):
+		 * both pipes fetch the new frame, both mixers and the DSC pair latch it, and the interface takes it -- without
+		 * the second half's flush only half the panel was sent the new frame) */
+		flush |= (1u << bit2) | CTL_FLUSH_LM0 | (CTL_FLUSH_LM0 << 1) | CTL_FLUSH_MASK_CTL | CTL_FLUSH_DSC;
+		darwin_mmio_watch("ctl0 CTL_DSC_FLUSH", ctlPhys + CTL_DSC_FLUSH);
+		ctl[CTL_DSC_FLUSH / 4] = 3u;                   /* (DSC_0 and DSC_1) */
+	}
 	darwin_mmio_watch("ctl0 CTL_FLUSH", ctlPhys + CTL_FLUSH);
-	ctl[CTL_FLUSH / 4] = bits | CTL_FLUSH_INTF;
+	ctl[CTL_FLUSH / 4] = flush;
 	if (gDpu5Start) {
 		/* (the control path started, as Linux's dpu_hw_ctl_trigger_start does after every flush: a command-mode panel
 		 * has no timing of its own to take the flush at, so the start is what sends the frame to the interface) */
@@ -1600,6 +1656,16 @@ flushAddress(volatile uint32_t * pipe, volatile uint32_t * ctl, uint32_t pipePhy
 		ctl[CTL_START / 4] = 1;
 	}
 	__builtin_arm_dsb(0xf);
+	{
+		static unsigned said;
+
+		if (said < 2) {
+			said++;
+			IOLog("MiniIOMobileFramebuffer: flushing frame %#llx through %s: CTL_FLUSH %#x%s; after start CTL_FLUSH %#x CTL_START %#x\n",
+			    (unsigned long long) address, pair ? "both pipes" : "one pipe", flush,
+			    pair ? " CTL_DSC_FLUSH 0x3" : "", ctl[CTL_FLUSH / 4], ctl[CTL_START / 4]);
+		}
+	}
 	darwin_mmio_watch(NULL, 0);
 }
 
@@ -1621,8 +1687,10 @@ IOMobileFramebuffer::flipShow(unsigned buffer)
 #endif
 	planesDown();
 	pipeUnscaled();
-	fFlushMask = 1u << fFlipBit | (fFlushExtra & planeFlush(~0u));
-	flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, fFlipPhys[buffer], 1u << fFlipBit | fFlushExtra, fIntfIndex);
+	fFlushMask = 1u << fFlipBit | (fFlushExtra & planeFlush(~0u)) |
+	    (fPipe2Regs != NULL ? ((1u << fFlipBit2) | CTL_FLUSH_LM0 | (CTL_FLUSH_LM0 << 1) | CTL_FLUSH_MASK_CTL | CTL_FLUSH_DSC) : 0);
+	flushAddress(fPipeRegs, fPipe2Regs, fCtlRegs, fPipePhys, fPipe2Phys, fCtlPhys, fFlipPhys[buffer],
+	    fFlipPhys[buffer] + fPipe2Off, 1u << fFlipBit | fFlushExtra, fFlipBit2, fIntfIndex, fPipe2Regs != NULL);
 	fFlushExtra = 0;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockLock(fFlipLock);
@@ -1668,8 +1736,10 @@ IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
 	return;
 #endif
 	pipeScaled(held);
-	fFlushMask = 1u << fFlipBit | (fFlushExtra & planeFlush(~0u));
-	flushAddress(fPipeRegs, fCtlRegs, fPipePhys, fCtlPhys, address, 1u << fFlipBit | fFlushExtra, fIntfIndex);
+	fFlushMask = 1u << fFlipBit | (fFlushExtra & planeFlush(~0u)) |
+	    (fPipe2Regs != NULL ? ((1u << fFlipBit2) | CTL_FLUSH_LM0 | (CTL_FLUSH_LM0 << 1) | CTL_FLUSH_MASK_CTL | CTL_FLUSH_DSC) : 0);
+	flushAddress(fPipeRegs, fPipe2Regs, fCtlRegs, fPipePhys, fPipe2Phys, fCtlPhys, address, address + fPipe2Off,
+	    1u << fFlipBit | fFlushExtra, fFlipBit2, fIntfIndex, fPipe2Regs != NULL);
 	fFlushExtra = 0;
 	if (!fFlipQuiescing && fFlipLock != NULL) {
 		IOLockLock(fFlipLock);
