@@ -976,7 +976,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			hcr &= ~(uint64_t)0x38;                 /* AMO, IMO, FMO */
 			__asm__ volatile ("msr hcr_el2, %0" :: "r" (hcr) : "memory");
 			__asm__ volatile ("msr ich_hcr_el2, %0" :: "r" ((uint64_t)0) : "memory");
-			__asm__ volatile ("isb");
+			__asm__ volatile ("isb" ::: "memory");
 			print("hv: HCR_EL2 now %x\n", READ_SYSREG(HCR_EL2));
 		}
 	}
