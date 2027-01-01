@@ -298,6 +298,7 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
 #define AFE_SVC_CMD_SET_PARAM                   0x000100f3u
 #define AFE_MODULE_AUDIO_DEV_INTERFACE          0x0001020cu
 #define AFE_PARAM_ID_TDM_CONFIG                 0x0001029du
+#define AFE_PARAM_ID_I2S_CONFIG                 0x0001020du
 #define AFE_MODULE_TDM                          0x0001028au
 #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG   0x00010297u
 #define AFE_MODULE_GROUP_DEVICE                 0x00010254u
@@ -313,12 +314,14 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
  * vendor's kernel has it, the port's number + 0x100).
  */
 #define TDM                     ((uint32_t)darwin_board()->speaker.tdm)
-#define PORT                    ((uint16_t)(0x9000u + 0x10u * TDM))     /* *_TDM_RX_0 */
-#define GROUP                   ((uint16_t)(PORT + 0x100u))     /* *_TDM_RX */
-#define GROUP_OTHER_PORT        ((uint16_t)(PORT + 2u))         /* *_TDM_RX_1 */
+/* hotdogb's two TFA9874 amplifiers hang off the quaternary MI2S interface, not a TDM one. */
+#define MI2S                    (darwin_board_has(DARWIN_HAS_SPEAKER_TFA9874))
+#define PORT                    (MI2S ? 0x1006u : (uint16_t)(0x9000u + 0x10u * TDM))   /* *_MI2S_RX / *_TDM_RX_0 */
+#define GROUP                   ((uint16_t)(PORT + 0x100u))     /* *_TDM_RX (TDM only) */
+#define GROUP_OTHER_PORT        ((uint16_t)(PORT + 2u))         /* *_TDM_RX_1 (TDM only) */
 #define PORT_INVALID            0xffff
-#define CLOCK_TDM_IBIT          (0x200u + 2u * TDM)             /* Q6AFE_LPASS_CLK_ID_*_TDM_IBIT */
-#define CLOCK_INVERT_COUPLE_NO  4
+#define CLOCK_TDM_IBIT          (MI2S ? 0x106u : (0x200u + 2u * TDM))  /* QUAD_MI2S_IBIT / *_TDM_IBIT */
+#define CLOCK_INVERT_COUPLE_NO  (MI2S ? 1u : 4u)                /* COUPLE_NO for MI2S, INVERT_COUPLE_NO for TDM */
 #define RATE                    48000
 #define SLOTS                   2
 #define SLOT_BITS               32
@@ -342,6 +345,14 @@ struct afe_group_tdm {
 	uint32_t channels, rate, bits;
 	uint16_t slots, slot_bits;
 	uint32_t slot_mask;
+} __attribute__((packed));
+
+/* AFE_PARAM_ID_I2S_CONFIG: Linux q6afe.c's struct afe_param_id_i2s_cfg (MI2S port). */
+struct afe_i2s {
+	uint32_t version;
+	uint16_t bit_width, channel_mode, mono_stereo, ws_src;
+	uint32_t sample_rate;
+	uint16_t data_format, reserved;
 } __attribute__((packed));
 
 struct afe_group_enable {
@@ -409,6 +420,10 @@ afe_clock(bool on)
 static bool
 afe_on(void)
 {
+	struct afe_i2s i2s = {
+		.version = 1, .bit_width = 24, .channel_mode = 2, /* AFE_PORT_I2S_SD1: qcom,sd-lines = <1> */
+		.mono_stereo = 1, .ws_src = 1, .sample_rate = RATE, .data_format = 0, .reserved = 0,
+	};
 	struct afe_group_tdm group = {
 		.version = 1, .group = GROUP, .ports = { PORT, GROUP_OTHER_PORT, PORT_INVALID, PORT_INVALID, PORT_INVALID,
 		                                         PORT_INVALID, PORT_INVALID, PORT_INVALID },
@@ -423,6 +438,21 @@ afe_on(void)
 		                            .offsets = { 0, 4, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } };
 	uint16_t start[2] = { PORT, 0 };
 
+	if (MI2S) {
+		say("sound: the amplifiers' interface: quaternary MI2S, its port %#x, its bit clock %#x (3.072 MHz)\n", PORT,
+		    CLOCK_TDM_IBIT);
+		announce("the DSP is asked for the MI2S bit clock, the port and its start (AFE)");
+		clock_on = afe_clock(true);
+		if (!clock_on) {
+			return false;
+		}
+		if (!afe_port_param("the MI2S port: 2 channels of 24 bits at 48 kHz on SD1, linear PCM, CPU master",
+		    AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_I2S_CONFIG, &i2s, sizeof(i2s))) {
+			return false;
+		}
+		port_on = command("the port, started", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 0, NULL);
+		return port_on;
+	}
 	say("sound: the amplifiers' TDM interface: %u (speaker { } tdm), its port %#x in group %#x (with %#x), its bit clock %#x\n", TDM,
 	    PORT, GROUP, GROUP_OTHER_PORT, CLOCK_TDM_IBIT);
 	announce("the DSP is asked for the TDM interface's bit clock, the group, the port and its start (AFE)");
@@ -1255,7 +1285,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		    "the port and a stream with a test tone, the amplifiers off" :
 		    "the port, a stream with a test tone, and the amplifiers", seconds);
 	}
-	if (level >= 3) {
+	if (level >= 3 && !MI2S) {
 		if (!darwin_firmware_read(&acf, darwin_board()->adsp.firmware, "aw882xx_acf.bin", ACF_MOST)) {
 			say("sound: no aw882xx_acf.bin: neither on the phone's partitions (/vendor/firmware), nor in fw/ of the small "
 			    "image, nor in /fw of the root\n");
@@ -1278,8 +1308,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		goto out;
 	}
 	sleep_ms(20);
-	say("sound: %s\n", tdm_clock_runs() ? "THE TDM CLOCK AND FRAME SYNC RUN at the pins" :
-	    "THE PINS DO NOT SHOW A RUNNING TDM CLOCK");
+	say("sound: %s\n", tdm_clock_runs() ? (MI2S ? "THE MI2S CLOCK AND FRAME SYNC RUN at the pins" :
+	    "THE TDM CLOCK AND FRAME SYNC RUN at the pins") :
+	    "THE PINS DO NOT SHOW A RUNNING CLOCK");
 	if (level == 1) {
 		/* (the run's end waits for this under sound_lock: it is not held past it) */
 		for (uint64_t ms = 0; ms < seconds * 1000ull && !stopping; ms += 10) {
@@ -1360,9 +1391,9 @@ darwin_sound_dsp_up(void)
 	if (!PE_parse_boot_argn("sound", &level, sizeof(level)) || level == 0) {
 		return;
 	}
-	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261)) {
+	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261) && !darwin_board_has(DARWIN_HAS_SPEAKER_TFA9874)) {
 		/* what the DSP is told here is for those amplifiers and their wiring */
-		say("sound: disabled: this board's board.dts lists no \"speaker-aw88261\"\n");
+		say("sound: disabled: this board's board.dts lists no \"speaker-aw88261\" or \"speaker-tfa9874\"\n");
 		level = 0;
 		return;
 	}

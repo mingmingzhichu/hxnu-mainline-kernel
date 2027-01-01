@@ -56,6 +56,10 @@ enum {
 	                                         * the board's camera { } says (bsd/dev/board/media/camera.c) */
 	DARWIN_HAS_WIFI_WCN6750    = 1u << 11,  /* a WCN6750 radio on the SoC's own Wi-Fi DSP (bsd/dev/board/net/wifi.c) */
 	DARWIN_HAS_WIFI_WCN3990    = 1u << 25,  /* a WCN3990 radio on the modem's DSP (the native stack, bsd/dev/board/net/wcn3990.c) */
+	DARWIN_HAS_SPEAKER_TFA9874 = 1u << 26,  /* two NXP TFA9874 amplifiers on I2C (bsd/dev/board/sound/speaker.c, bsd/dev/board/sound/sound.c) */
+	DARWIN_HAS_TORCH_PM8150L   = 1u << 27,  /* the flash LED module of a PM8150L, three channels (bsd/dev/board/video/torch.c) */
+	DARWIN_HAS_HAPTIC_AW8697   = 1u << 28,  /* an Awinic AW8697 vibration motor (bsd/dev/board/input/haptic.c) */
+	DARWIN_HAS_TOUCH_RMI4      = 1u << 29,  /* a Synaptics RMI4 touch controller on I2C, wired as touch-i2c { } says (bsd/dev/board/input/synaptics_rmi4.c) */
 	DARWIN_HAS_MIC_WCD938X     = 1u << 12,  /* the microphones on a WCD938x codec, through the audio DSP (bsd/dev/board/sound/mic.c) */
 	DARWIN_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (bsd/dev/board/bluetooth/bt_uart.c) */
 	DARWIN_HAS_MODEM_SM7325    = 1u << 18,  /* an SM7325's modem, its packet engine and the SIM as this phone has them

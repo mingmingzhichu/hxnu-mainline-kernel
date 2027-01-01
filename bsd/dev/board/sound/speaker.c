@@ -686,9 +686,409 @@ faulty(struct amplifier *a, uint16_t *status)
 	return (*status & SYSST_FAULTS) != 0;
 }
 
+/* ---- NXP TFA9874 amplifiers (hotdogb) ------------------------------------------------------------- */
+/*
+ * The other board's: two NXP TFA9874 class-D amplifiers on I2C (0x34 the first TDM slot, 0x35 the
+ * second), fed by the quaternary MI2S interface, which board/sound.c runs from the audio DSP. The part
+ * has no DSP of its own: the register values come from the OxygenOS tfa98xx container (hotdogb-mainline
+ * 0007-ASoC-tfa9874), and the speaker protection Android puts on the DSP is replaced here by board/guard.c.
+ *
+ * The same I2C-by-hand helpers as above are used: 16-bit registers, most significant byte first.
+ * Nothing is written until boot-arg sound=3/4 (or speaker_probe=2 reads the revision and the status).
+ */
+
+#define TF_SYSTEM_CONTROL       0x00
+#define TF_MANAGER_CONTROL      0x01
+#define TF_AUDIO_CONTROL        0x02
+#define TF_REVISION             0x03
+#define TF_STATUS_FLAGS0        0x10
+#define TF_STATUS_FLAGS1        0x11
+#define TF_STATUS_FLAGS3        0x13
+#define TF_BATTERY_VOLTAGE      0x15
+#define TF_TEMPERATURE          0x16
+#define TF_VDDP_VOLTAGE         0x17
+#define TF_TDM_CONFIG0          0x20
+#define TF_REVISION_0C74        0x0c74
+
+#define TF_PWDN                 (1u << 0)
+#define TF_AMPE                 (1u << 3)
+#define TF_DCA                  (1u << 4)
+#define TF_MANSCONF             (1u << 2)
+#define TF_TDME                 (1u << 4)
+#define TF_PLLS                 (1u << 6)
+#define TF_CLKS                 (1u << 7)
+
+struct tfa_field {
+	uint8_t reg, shift, width;
+	uint16_t value;
+};
+
+struct tfa_value {
+	uint8_t reg;
+	uint16_t value;
+};
+
+static struct {
+	bool configured, active, prepared, failed, down_pending;
+} tfa_chips[2];
+
+static bool
+tfa_board(void)
+{
+	return darwin_board_has(DARWIN_HAS_SPEAKER_TFA9874);
+}
+
+static bool
+tfa_read(unsigned i, uint8_t reg, uint16_t *value)
+{
+	return register_read(amplifiers[i].address, reg, value);
+}
+
+static bool
+tfa_write(unsigned i, uint8_t reg, uint16_t value)
+{
+	return register_write(amplifiers[i].address, reg, value);
+}
+
+static bool
+tfa_update(unsigned i, uint8_t reg, uint16_t mask, uint16_t bits)
+{
+	uint16_t now;
+
+	if (!tfa_read(i, reg, &now)) {
+		return false;
+	}
+	return tfa_write(i, reg, (uint16_t)((now & ~mask) | (bits & mask)));
+}
+
+static bool
+tfa_set(unsigned i, uint8_t reg, uint8_t shift, uint8_t width, uint16_t value)
+{
+	uint16_t mask = (uint16_t)(((1u << width) - 1u) << shift);
+	uint16_t bits = (uint16_t)((value << shift) & mask);
+
+	return tfa_update(i, reg, mask, bits);
+}
+
+static bool
+tfa_field(unsigned i, struct tfa_field f)
+{
+	return tfa_set(i, f.reg, f.shift, f.width, f.value);
+}
+
+static const struct tfa_value tfa_optimal[] = {
+	{ 0x02, 0x22c8 }, { 0x52, 0x57dc }, { 0x53, 0x003e }, { 0x56, 0x0400 }, { 0x61, 0x0110 },
+	{ 0x6f, 0x00a5 }, { 0x70, 0x07f8 }, { 0x73, 0x0047 }, { 0x74, 0x5098 }, { 0x75, 0x8d28 },
+	{ 0x80, 0x0000 }, { 0x83, 0x0799 }, { 0x84, 0x0081 },
+};
+
+/* Device-common values from OxygenOS tfa98xx.cnt (hotdogb-mainline tfa9874.c). */
+static const struct tfa_field tfa_common[] = {
+	{ 0x20, 12, 4, 0x2 }, { 0x21, 4, 5, 0x1f }, { 0x22, 2, 5, 0x1f }, { 0x23, 3, 1, 0x1 },
+	{ 0x23, 4, 1, 0x0 }, { 0x68, 0, 3, 0x3 }, { 0x04, 0, 2, 0x1 }, { 0x23, 1, 1, 0x1 },
+	{ 0x61, 6, 4, 0x4 }, { 0x61, 2, 4, 0xf }, { 0x68, 3, 2, 0x1 }, { 0x68, 5, 2, 0x2 },
+	{ 0x02, 5, 6, 0x16 }, { 0x52, 5, 8, 0xbe }, { 0x53, 5, 1, 0x1 }, { 0x64, 14, 2, 0x2 },
+	{ 0x56, 9, 1, 0x0 }, { 0x6f, 0, 3, 0x5 }, { 0x6f, 7, 3, 0x1 }, { 0x70, 7, 2, 0x3 },
+	{ 0x74, 3, 1, 0x1 }, { 0x74, 9, 5, 0x8 }, { 0x75, 15, 1, 0x1 }, { 0x74, 15, 1, 0x0 },
+	{ 0x80, 0, 2, 0x0 }, { 0x83, 0, 6, 0x19 }, { 0x83, 6, 5, 0x1e }, { 0x84, 5, 4, 0x4 },
+	{ 0x51, 5, 1, 0x0 }, { 0x58, 4, 5, 0x1 }, { 0x6f, 5, 1, 0x1 }, { 0x85, 1, 1, 0x1 },
+	{ 0x85, 3, 1, 0x0 }, { 0x85, 4, 1, 0x0 }, { 0x88, 0, 2, 0x2 }, { 0x84, 4, 1, 0x0 },
+	{ 0xc4, 13, 1, 0x0 }, { 0xb0, 5, 1, 0x0 }, { 0x74, 4, 5, 0xa }, { 0x75, 3, 5, 0x5 },
+	{ 0x75, 8, 5, 0x10 }, { 0x76, 3, 6, 0x1e }, { 0x76, 9, 6, 0x3f }, { 0x02, 0, 4, 0x8 },
+	{ 0x02, 4, 1, 0x0 }, { 0x62, 14, 2, 0x0 },
+};
+
+static bool
+tfa_safe_off(unsigned i)
+{
+	bool ok = tfa_update(i, TF_SYSTEM_CONTROL, TF_AMPE | TF_DCA, 0) &&
+	          tfa_update(i, TF_SYSTEM_CONTROL, TF_PWDN, TF_PWDN);
+
+	tfa_chips[i].active = false;
+	if (!ok) {
+		tfa_chips[i].down_pending = true;
+	}
+	return ok;
+}
+
+static void
+tfa_log_status(unsigned i, const char *when)
+{
+	uint16_t sys = 0, s0 = 0, s1 = 0, s3 = 0, temp = 0;
+
+	tfa_read(i, TF_SYSTEM_CONTROL, &sys);
+	tfa_read(i, TF_STATUS_FLAGS0, &s0);
+	tfa_read(i, TF_STATUS_FLAGS1, &s1);
+	tfa_read(i, TF_STATUS_FLAGS3, &s3);
+	tfa_read(i, TF_TEMPERATURE, &temp);
+	say("speaker: TFA9874 %s %s: system 0x%04x status0 0x%04x status1 0x%04x status3 0x%04x temp 0x%04x\n",
+	    amplifiers[i].where, when, sys, s0, s1, s3, temp);
+}
+
+static bool
+tfa_configure(unsigned i)
+{
+	uint16_t hidden = 0, revision = 0;
+	unsigned slot = amplifiers[i].address == 0x35 ? 1u : 0u;
+
+	if (tfa_chips[i].configured) {
+		return true;
+	}
+	if (tfa_chips[i].failed) {
+		return false;
+	}
+	if (!tfa_read(i, TF_REVISION, &revision)) {
+		say("speaker: TFA9874 %s does not answer (revision)\n", amplifiers[i].where);
+		goto fail;
+	}
+	if (revision != TF_REVISION_0C74) {
+		say("speaker: TFA9874 %s: revision 0x%04x, not the 0x0c74 the OxygenOS profile is for\n", amplifiers[i].where, revision);
+		goto fail;
+	}
+	if (!tfa_safe_off(i)) {
+		goto fail;
+	}
+	/* The 0x0c74 unlock sequence from the OxygenOS container. */
+	if (!tfa_write(i, 0x0f, 0x5a6b) || !tfa_read(i, 0xfb, &hidden) || !tfa_write(i, 0xa0, (uint16_t)(hidden ^ 0x005a)) ||
+	    !tfa_write(i, 0xa1, 0x005a) || !tfa_write(i, 0x0f, 0x0000)) {
+		goto fail;
+	}
+	for (unsigned k = 0; k < sizeof(tfa_optimal) / sizeof(tfa_optimal[0]); k++) {
+		if (!tfa_write(i, tfa_optimal[k].reg, tfa_optimal[k].value)) {
+			goto fail;
+		}
+	}
+	if (!tfa_write(i, 0x0f, 0x5a6b) || !tfa_write(i, 0xa1, 0x005a) || !tfa_write(i, 0xa0, 0x005a)) {
+		goto fail;
+	}
+	for (unsigned k = 0; k < sizeof(tfa_common) / sizeof(tfa_common[0]); k++) {
+		if (!tfa_field(i, tfa_common[k])) {
+			goto fail;
+		}
+	}
+	/* The two chips sit on different TDM slots. */
+	if (!tfa_set(i, 0x26, 0, 4, (uint16_t)slot) || !tfa_set(i, 0x26, 4, 4, (uint16_t)!slot) ||
+	    !tfa_set(i, 0x26, 12, 4, (uint16_t)slot) || !tfa_set(i, 0x27, 0, 4, (uint16_t)!slot) ||
+	    !tfa_set(i, 0x70, 3, 4, (uint16_t)(slot ? 0xa : 0xb)) ||
+	    !tfa_update(i, TF_TDM_CONFIG0, TF_TDME, TF_TDME) || !tfa_safe_off(i)) {
+		goto fail;
+	}
+	tfa_chips[i].configured = true;
+	say("speaker: TFA9874 %s: OxygenOS speaker profile prepared on TDM slot %u, powered down and muted\n",
+	    amplifiers[i].where, slot);
+	return true;
+fail:
+	tfa_chips[i].failed = true;
+	tfa_safe_off(i);
+	say("speaker: TFA9874 %s: CONFIGURATION FAILED (I2C address %#x)\n", amplifiers[i].where, amplifiers[i].address);
+	return false;
+}
+
+static void
+tfa_power_down(const char *why)
+{
+	say("speaker: %s: powering both TFA9874 down\n", why);
+	for (unsigned i = 0; i < 2; i++) {
+		tfa_safe_off(i);
+		tfa_chips[i].failed = true;
+	}
+	broken = true;
+}
+
+static bool
+tfa_prepare(const uint8_t *acf, uint64_t size)
+{
+	(void)acf;
+	(void)size;
+	if (darwin_board()->pins.tlmm == 0) {
+		say("speaker: not on this board: its SoC file has no pins { }\n");
+		return false;
+	}
+	if (!wired()) {
+		say("speaker: the board file does not say which pins the amplifiers are on (speaker { })\n");
+		return false;
+	}
+	if (tlmm == 0) {
+		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
+	}
+	broken = false;
+	for (unsigned i = 0; i < 2; i++) {
+		tfa_chips[i].failed = false;
+		tfa_chips[i].down_pending = false;
+	}
+	say("speaker: two NXP TFA9874 amplifiers, prepared from the OxygenOS speaker profile; the I2C pins as found:\n");
+	show_pins();
+	for (unsigned i = 0; i < 2; i++) {
+		if (!tfa_configure(i)) {
+			tfa_power_down("a TFA9874 could not be configured");
+			return false;
+		}
+		tfa_chips[i].prepared = true;
+	}
+	return true;
+}
+
+static bool
+tfa_start_one(unsigned i)
+{
+	uint16_t status = 0;
+	unsigned tries;
+
+	if (tfa_chips[i].failed || !tfa_chips[i].prepared) {
+		return false;
+	}
+	if (!tfa_configure(i)) {
+		return false;
+	}
+	if (!tfa_update(i, TF_MANAGER_CONTROL, TF_MANSCONF, TF_MANSCONF) ||
+	    !tfa_update(i, TF_SYSTEM_CONTROL, TF_PWDN | TF_DCA | TF_AMPE, TF_DCA)) {
+		goto fail;
+	}
+	for (tries = 0; tries < 40; tries++) {
+		if (!tfa_read(i, TF_STATUS_FLAGS1, &status)) {
+			goto fail;
+		}
+		if ((status & (TF_PLLS | TF_CLKS)) == (TF_PLLS | TF_CLKS)) {
+			break;
+		}
+		wait_ms(1);
+	}
+	say("speaker: TFA9874 %s: status1 0x%04x: its clocks %s\n", amplifiers[i].where, status,
+	    tries < 40 ? "ARE LOCKED to the bit clock" : "DO NOT LOCK: no MI2S clock?");
+	if (tries == 40) {
+		goto fail;
+	}
+	if (!tfa_update(i, TF_SYSTEM_CONTROL, TF_AMPE, TF_AMPE)) {
+		goto fail;
+	}
+	wait_ms(1);
+	tfa_chips[i].active = true;
+	tfa_log_status(i, "unmuted");
+	say("speaker: THE TFA9874 %s RUNS, unmuted (AMPGAIN stays at the OxygenOS profile's)\n", amplifiers[i].where);
+	return true;
+fail:
+	tfa_log_status(i, "not started");
+	tfa_chips[i].failed = true;
+	tfa_power_down("a TFA9874 did not start");
+	return false;
+}
+
+static bool
+tfa_start_all(void)
+{
+	for (unsigned i = 0; i < 2; i++) {
+		if (tfa_chips[i].failed || !tfa_chips[i].prepared) {
+			return false;
+		}
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		if (!tfa_start_one(i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool
+tfa_volume(uint32_t below, uint32_t step_ms)
+{
+	(void)step_ms;
+	say("speaker: TFA9874 volume: the part is left at the OxygenOS profile's gain (0x52 AMPGAIN 0xbe); Darwin's own "
+	    "sample level and the guard set the loudness (asked %u.%03u dB under Android's level)\n", below / 8, below % 8 * 125);
+	return !broken && !tfa_chips[0].failed && !tfa_chips[1].failed;
+}
+
+static bool
+tfa_healthy(void)
+{
+	uint16_t status;
+
+	if (broken || tfa_chips[0].failed || tfa_chips[1].failed) {
+		return false;
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		if (!tfa_chips[i].active) {
+			continue;
+		}
+		if (!tfa_read(i, TF_STATUS_FLAGS0, &status)) {
+			tfa_chips[i].failed = true;
+			tfa_power_down("a TFA9874 stopped answering");
+			return false;
+		}
+	}
+	return true;
+}
+
+static uint32_t
+tfa_monitor(bool tell)
+{
+	if (tell) {
+		for (unsigned i = 0; i < 2; i++) {
+			uint16_t temp = 0, vbat = 0, vddp = 0;
+
+			if (tfa_chips[i].active && tfa_read(i, TF_TEMPERATURE, &temp) && tfa_read(i, TF_BATTERY_VOLTAGE, &vbat) &&
+			    tfa_read(i, TF_VDDP_VOLTAGE, &vddp)) {
+				say("speaker: TFA9874 %s: temperature 0x%04x, battery voltage 0x%04x, VDDP 0x%04x\n", amplifiers[i].where,
+				    temp, vbat, vddp);
+			}
+		}
+	}
+	return 0;
+}
+
+static void
+tfa_stop(void)
+{
+	for (unsigned i = 0; i < 2; i++) {
+		if (!tfa_chips[i].prepared && !tfa_chips[i].active) {
+			continue;
+		}
+		tfa_safe_off(i);
+		tfa_chips[i].active = false;
+		say("speaker: TFA9874 %s is powered down\n", amplifiers[i].where);
+	}
+	broken = false;
+}
+
+static void
+tfa_quiesce(void)
+{
+	for (unsigned i = 0; i < 2; i++) {
+		if (tfa_chips[i].prepared || tfa_chips[i].active || tfa_chips[i].down_pending) {
+			tfa_safe_off(i);
+		}
+	}
+}
+
+static void
+tfa_show(void)
+{
+	for (unsigned i = 0; i < 2; i++) {
+		uint16_t rev = 0, sys = 0, s0 = 0, s1 = 0, s3 = 0, vbat = 0, temp = 0, vddp = 0;
+
+		if (!tfa_read(i, TF_REVISION, &rev)) {
+			say("speaker: TFA9874 at I2C address %#x: nobody answers\n", amplifiers[i].address);
+			continue;
+		}
+		tfa_read(i, TF_SYSTEM_CONTROL, &sys);
+		tfa_read(i, TF_STATUS_FLAGS0, &s0);
+		tfa_read(i, TF_STATUS_FLAGS1, &s1);
+		tfa_read(i, TF_STATUS_FLAGS3, &s3);
+		tfa_read(i, TF_BATTERY_VOLTAGE, &vbat);
+		tfa_read(i, TF_TEMPERATURE, &temp);
+		tfa_read(i, TF_VDDP_VOLTAGE, &vddp);
+		say("speaker: TFA9874 %s at I2C address %#x: revision 0x%04x %s; system 0x%04x status0 0x%04x status1 0x%04x "
+		    "status3 0x%04x battery 0x%04x temp 0x%04x vddp 0x%04x\n", amplifiers[i].where, amplifiers[i].address, rev,
+		    rev == TF_REVISION_0C74 ? "(the TFA9874)" : "(not 0x0c74)", sys, s0, s1, s3, vbat, temp, vddp);
+	}
+}
+
 bool
 darwin_speaker_prepare(const uint8_t *acf, uint64_t size)
 {
+	if (tfa_board()) {
+		return tfa_prepare(acf, size);
+	}
 	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261) || darwin_board()->pins.tlmm == 0) {
 		say("speaker: not on this board: its board.dts lists no \"speaker-aw88261\", or its SoC file has no pins { }\n");
 		return false;
@@ -787,6 +1187,9 @@ darwin_speaker_prepare(const uint8_t *acf, uint64_t size)
 bool
 darwin_speaker_start(void)
 {
+	if (tfa_board()) {
+		return tfa_start_all();
+	}
 	/*
 	 * Both prepared, before either is started. A preparing that stopped at the second (another chip there, its fuses
 	 * not read) leaves the first prepared and not broken: asked to start, the first would be powered up and unmuted,
@@ -867,6 +1270,9 @@ darwin_speaker_start(void)
 bool
 darwin_speaker_volume(uint32_t below, uint32_t step_ms)
 {
+	if (tfa_board()) {
+		return tfa_volume(below, step_ms);
+	}
 	uint16_t status;
 
 	for (unsigned i = 0; i < 2; i++) {
@@ -922,6 +1328,9 @@ darwin_speaker_volume(uint32_t below, uint32_t step_ms)
 bool
 darwin_speaker_healthy(void)
 {
+	if (tfa_board()) {
+		return tfa_healthy();
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint16_t status;
@@ -966,6 +1375,9 @@ monitor_row(const struct amplifier *a, bool temperature, int value, int before)
 uint32_t
 darwin_speaker_monitor(bool tell)
 {
+	if (tfa_board()) {
+		return tfa_monitor(tell);
+	}
 	uint32_t wanted = 0;
 
 	for (unsigned i = 0; i < 2; i++) {
@@ -1012,6 +1424,10 @@ darwin_speaker_monitor(bool tell)
 void
 darwin_speaker_stop(void)
 {
+	if (tfa_board()) {
+		tfa_stop();
+		return;
+	}
 	if (broken) {
 		power_down_again();     /* (already powered down, but for one that was not read back so) */
 		return;
@@ -1048,6 +1464,10 @@ darwin_speaker_stop(void)
 void
 darwin_speaker_quiesce(void)
 {
+	if (tfa_board()) {
+		tfa_quiesce();
+		return;
+	}
 	bool any = false, interrupted;
 	struct i2c_gpio as_found;
 
@@ -1139,7 +1559,11 @@ probe_thread(__unused void *parameter, __unused wait_result_t result)
 	show_pins();
 	show_power();
 	if (probe_level >= 2) {
-		show_amplifiers();
+		if (tfa_board()) {
+			tfa_show();
+		} else {
+			show_amplifiers();
+		}
 	}
 	say("speaker: done\n");
 	thread_terminate(current_thread());
@@ -1153,9 +1577,9 @@ darwin_speaker_init(void)
 	if (!PE_parse_boot_argn("speaker_probe", &probe_level, sizeof(probe_level)) || probe_level == 0) {
 		return;
 	}
-	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261)) {
+	if (!tfa_board() && !darwin_board_has(DARWIN_HAS_SPEAKER_AW88261)) {
 		/* every address below is one phone's: not on a board that does not say it is wired the same */
-		say("speaker: disabled: this board's board.dts lists no \"speaker-aw88261\"\n");
+		say("speaker: disabled: this board's board.dts lists no \"speaker-aw88261\" or \"speaker-tfa9874\"\n");
 		probe_level = 0;
 		return;
 	}
