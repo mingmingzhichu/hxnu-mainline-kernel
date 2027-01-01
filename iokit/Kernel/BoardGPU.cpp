@@ -94,6 +94,37 @@ gpuRefusalSaid(void)
 #define GPU_ASK_AGAIN_US        200             /* while waiting for the core: how long between two looks at how far it is */
 
 IOLock * gGPULock;                       /* around everything that is the GPU's (darwin_gpu_...) */
+
+/* Runtime DCVS (bsd/dev/board/gpu/adreno_queue.c): the idle vote's callout, armed with the GPU's lock held. */
+static thread_call_t gGPUDcvsCall;
+
+extern "C" void
+darwin_gpu_idle_arm(uint64_t deadline)
+{
+	thread_call_t call = __atomic_load_n(&gGPUDcvsCall, __ATOMIC_ACQUIRE);
+
+	if (call != NULL && deadline != 0) {
+		thread_call_enter_delayed(call, deadline);
+	}
+}
+
+extern "C" void
+darwin_gpu_idle_wake(void)
+{
+	thread_call_t call = __atomic_load_n(&gGPUDcvsCall, __ATOMIC_ACQUIRE);
+
+	if (call != NULL) {
+		thread_call_enter(call);
+	}
+}
+
+static void
+gpuDcvs(thread_call_param_t unused0 __unused, thread_call_param_t unused1 __unused)
+{
+	IOLockLock(gGPULock);
+	darwin_gpu_idle_arm(darwin_gpu_dcvs_idle());
+	IOLockUnlock(gGPULock);
+}
 bool gGPUReported;
 bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 uint64_t gGPUFairWaits, gGPUFairWaited;  /* submissions that waited so, and for how long together (absolute time) */
@@ -442,6 +473,9 @@ DarwinGPUStart(void)
 	darwin_cputop_start();                         /* (boot-arg cputop=S: who the CPUs work for; bsd/dev/board/core/cputop.c) */
 	gGPUFairMs = MIN(gGPUFairMs, 500u);             /* (a wait of a second is taken for a GPU that has stopped: gpuWait) */
 	gGPULock = IOLockAlloc();
+	if (darwin_gpu_dcvs_deadline() != 0) {
+		__atomic_store_n(&gGPUDcvsCall, thread_call_allocate(gpuDcvs, NULL), __ATOMIC_RELEASE);
+	}
 	spareStart();
 	gpu = OSTypeAlloc(DarwinGPU);
 	if (gpu == NULL || provider == NULL || !gpu->init() || !gpu->attach(provider)) {
@@ -454,6 +488,9 @@ DarwinGPUStart(void)
 		IOLog("DarwinGPU: the service did not start\n");
 	}
 	gpu->release();
+	IOLockLock(gGPULock);
+	darwin_gpu_idle_arm(darwin_gpu_dcvs_deadline());
+	IOLockUnlock(gGPULock);
 }
 
 /* The run is ending (bsd/dev/board/gpu/adreno_queue.c): nobody is in the middle of anything when the GPU goes. */
@@ -461,6 +498,9 @@ void
 DarwinGPUStop(void)
 {
 	IOLockLock(gGPULock);
+	if (gGPUDcvsCall != NULL) {
+		thread_call_cancel(gGPUDcvsCall);
+	}
 	darwin_gpu_stop();
 	IOLockUnlock(gGPULock);
 }

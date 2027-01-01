@@ -735,9 +735,11 @@ gmu_post_mortem(void)
 	get(&adreno_gmu, "ahb_fence_status", GMU_AHB_FENCE_STATUS);
 }
 
-/* Send a message whose first word is yet to be made and wait for the GMU's verdict on it. */
+/* Send a message whose first word is yet to be made and wait for the GMU's verdict on it.
+ * RUNTIME: a vote made while the system draws (runtime DCVS): no step's line, no hold for the loader's log, and a
+ * shorter wait for its answer. */
 static bool
-adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words)
+adreno_hfi_send_message(const char *what, uint32_t id, uint32_t *message, uint32_t words, bool runtime)
 {
 	volatile struct hfi_queue *queue = &hfi->queue[0];
 	volatile uint32_t *data = (volatile uint32_t *)((vm_offset_t)hfi + HFI_QUEUE_AT(0));
@@ -745,9 +747,11 @@ adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words
 	bool answered = false;
 
 	message[0] = id | words << 8 | number << 20;
-	step_say("about to send the GMU %s: message %u, %u words, number %u\n", what, id, words, number);
-	step_did("sent the GMU message %u (%s)", id, what);
-	hold(true);
+	if (!runtime) {
+		step_say("about to send the GMU %s: message %u, %u words, number %u\n", what, id, words, number);
+		step_did("sent the GMU message %u (%s)", id, what);
+		hold(true);
+	}
 	for (uint32_t i = 0; i < (words + 3) / 4 * 4; i++) {
 		data[at] = i < words ? message[i] : 0xfafafafa;
 		at = (at + 1) % HFI_QUEUE_WORDS;
@@ -755,8 +759,8 @@ adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words
 	queue->write = at;
 	darwin_barrier();
 	wr(adreno_gmu.base + GMU_HOST2GMU_INTR_SET, 1);
-	for (int i = 0; i < 10000 && !answered; i++) {
-		sleep_us(100);
+	for (int i = 0; i < (runtime ? 200 : 10000) && !answered; i++) {
+		sleep_us(runtime ? 10 : 100);
 		waiting = rd(adreno_gmu.base + GMU_GMU2HOST_INTR_INFO);
 		if (waiting & 1) {
 			wr(adreno_gmu.base + GMU_GMU2HOST_INTR_CLR, 1);
@@ -767,6 +771,9 @@ adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words
 		}
 	}
 	hfi_receive(2, ~0u, &waiting);
+	if (runtime) {
+		return answered && verdict == 0;
+	}
 	if (!answered || verdict != 0) {
 		step_say("the GMU %s (%#x) to %s; fw_init_result %#x, gmu2host_intr_info %#x\n",
 		    answered ? "says no" : "does not answer", verdict, what, rd(adreno_gmu.base + GMU_CM3_FW_INIT_RESULT),
@@ -780,6 +787,12 @@ adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words
 	}
 	step_say("the GMU accepts %s\n", what);
 	return true;
+}
+
+static bool
+adreno_hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words)
+{
+	return adreno_hfi_send_message(what, id, message, words, false);
 }
 
 /*
@@ -807,6 +820,32 @@ rail_vote(uint32_t level, const uint16_t *rail, unsigned rail_levels, const uint
 struct block adreno_core = { "gpu", 0, 0x40000 };                        /* soc: adreno { } gpu */
 
 uint32_t adreno_core_khz;               /* the 3D core's speed, as asked of the GMU */
+uint32_t adreno_vote_khz;               /* the speed voted last by runtime DCVS (0: none) */
+uint32_t adreno_dcvs;                   /* non-zero: runtime DCVS votes between the board's levels (adreno_queue.c) */
+uint32_t adreno_dcvs_top;               /* ... the highest level the GMU was told of (0: runtime voting off) */
+
+/*
+ * A vote for a level of the 3D core's speed at runtime (boot-arg adreno_dcvs=1; adreno_queue.c): the short HFI message
+ * that steps 17 sent once for the speed wanted, sent again as the work changes. False and voting off when the GMU
+ * does not take it.
+ */
+bool
+adreno_speed_vote(uint32_t level)
+{
+	uint32_t vote[4] = { 0, 1, level, HFI_NO_INDEX };
+
+	if (adreno_profile == NULL || level == 0 || level > adreno_dcvs_top) {
+		return false;
+	}
+	adreno_vote_khz = adreno_profile->speeds[level].khz;
+	if (!adreno_hfi_send_message("DCVS", HFI_GX_BW_PERF_VOTE, vote, 4, true)) {
+		printf("adreno: runtime DCVS vote for level %u failed; idle voting disabled\n", level);
+		adreno_vote_khz = 0;
+		adreno_dcvs = 0;
+		return false;
+	}
+	return true;
+}
 
 /*
  * What the vendor's driver sends at this point (a6xx_hfi_start; Linux the same with fewer
@@ -882,8 +921,21 @@ adreno_step_core_power(void)
 	if (PE_parse_boot_argn("adreno_speed", &speed, sizeof(speed)) && speed >= 1 && speed < perf.gpu_levels) {
 		vote[2] = speed;
 	}
+	/*
+	 * boot-arg adreno_dcvs=1 (with adreno_keep=1): runtime DCVS (adreno_queue.c); the 3D core's speed is voted among
+	 * the board's levels by what the last submissions did, and drops to the lowest the thermal ceiling allows after
+	 * 3 s without one.
+	 */
+	if (PE_parse_boot_argn("adreno_dcvs", &adreno_dcvs, sizeof(adreno_dcvs)) && adreno_dcvs != 0 && perf.gpu_levels > 2) {
+		vote[2] = perf.gpu_levels - 1;
+		adreno_vote_khz = speeds[vote[2]].khz;
+		adreno_dcvs_top = vote[2];
+	} else {
+		adreno_dcvs = 0;
+	}
 	adreno_core_khz = speeds[vote[2]].khz;
-	step_say("the speed wanted: %u MHz\n", adreno_core_khz / 1000);
+	step_say("the speed wanted: %u MHz%s\n", adreno_core_khz / 1000,
+	    adreno_dcvs ? " (runtime DCVS on: top speed at boot, votes follow the work)" : "");
 	announce("send the GMU its tables (speeds and supply levels, bus votes), \"start\", and the speed wanted; "
 	    "from here on it casts votes in RPMh by itself");
 	if (!adreno_hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||

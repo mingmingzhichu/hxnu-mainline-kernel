@@ -23,6 +23,7 @@ void darwin_drivers_stop(void) { others_stopped++; }
 /* (what the queue calls of other drivers: the governor's hint as the interface moves, and kern.darwin.restart_phone's
  * PSCI reset -- neither of which is under test here) */
 void darwin_cpufreq_hint(void) { }
+void darwin_gpu_dcvs_wake(void) { }
 void psci_system_reset(void) { }
 static uint8_t uefi_touch_page[0x1000] __attribute__((aligned(0x1000)));
 vm_offset_t ml_io_map(vm_offset_t phys __unused, vm_size_t size __unused) { return (vm_offset_t)uefi_touch_page; }

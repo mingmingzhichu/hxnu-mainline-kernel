@@ -53,6 +53,13 @@ void darwin_gpu_stop(void);
 uint32_t darwin_adreno_core_mhz(void);
 void darwin_adreno_minute(void);
 
+/* Runtime DCVS (boot-arg adreno_dcvs=1, adreno_queue.c) and its idle callout (BoardGPU.cpp). */
+uint64_t darwin_gpu_dcvs_deadline(void);        /* when the idle vote is due, 0: not voting at runtime */
+uint64_t darwin_gpu_dcvs_idle(void);            /* the callout's look, with the GPU's lock held: the next deadline or 0 */
+void darwin_gpu_dcvs_wake(void);                /* a touch: the vote back to the top */
+void darwin_gpu_idle_arm(uint64_t deadline);    /* with the GPU's lock held */
+void darwin_gpu_idle_wake(void);
+
 /*
  * The GPU elsewhere: a program of another system has it and does to it what the functions above would (gsi:
  * darwin-gpud over Linux's kgsl, bsd/dev/gsi/gsi_kgsl.c). Once darwin_gpu_elsewhere() is called, each of them asks

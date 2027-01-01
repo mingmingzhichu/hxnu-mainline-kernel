@@ -3,6 +3,7 @@
  * into the ring to a core that has stopped answering and is started again.
  */
 #include "adreno.h"
+#include <sys/board/cpu.h>
 
 /* ---- the GPU kept on, for the system to draw with --------------------------------------------------- */
 
@@ -34,6 +35,10 @@ static uint32_t gpu_exact = 1;          /* boot-arg gpu_exact=0: the core does n
 static uint32_t gpu_recover = 1;        /* boot-arg gpu_recover=0: a core that has stopped answering is left as it is, to be looked at */
 #define GPU_RECOVERIES          64                      /* at most in one run: a program that hangs every submission fills no log with this */
 static uint32_t gpu_recoveries;         /* ... and how many times that has been done in this run */
+#define GPU_DCVS_IDLE_MS        3000            /* runtime DCVS: without a submission this long, the vote drops to the lowest level */
+static uint64_t gpu_dcvs_idle_ticks(void);
+static uint32_t gpu_dcvs_level;
+static uint64_t gpu_dcvs_deadline;
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */
 /*
  * A run that ends in order -- its time is up, the host asks for the end, five fingers on the
@@ -55,6 +60,7 @@ darwin_gpu_stop(void)
 		uint32_t waited = 0;
 
 		adreno_is.kept = false;                       /* (nothing more is taken) */
+		__atomic_store_n(&adreno_vote_khz, 0, __ATOMIC_RELAXED);
 		adreno_quiet = false;
 		/*
 		 * What the core has been given, it finishes first: told to slumber in the middle of a
@@ -217,6 +223,16 @@ adreno_queue_start(void)
 	PE_parse_boot_argn("gpu_recover", &gpu_recover, sizeof(gpu_recover));
 	adreno_addresses_start();
 	adreno_is.kept = true;
+	if (adreno_dcvs && adreno_profile != NULL) {
+		if (adreno_dcvs_top <= 1) {
+			adreno_dcvs = 0;
+		} else {
+			gpu_dcvs_level = adreno_dcvs_top;
+			gpu_dcvs_deadline = mach_absolute_time() + gpu_dcvs_idle_ticks();
+			printf("adreno: DCVS on: %u levels, %u MHz at the top, idle vote after %u ms\n", adreno_dcvs_top,
+			    adreno_profile->speeds[gpu_dcvs_level].khz / 1000, GPU_DCVS_IDLE_MS);
+		}
+	}
 }
 
 /* How far the 3D core has got. */
@@ -306,6 +322,217 @@ darwin_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 	gpu_timed_count = 0;
 }
 
+/* ---- runtime DCVS (boot-arg adreno_dcvs=1) ------------------------------------------------------------ */
+
+/*
+ * The 3D core's performance counter times each submission (gpu_times), and a vote to the GMU (adreno_speed_vote)
+ * raises or lowers the speed among the board's levels by what the last windows did (adreno_dcvs_next_level). After
+ * GPU_DCVS_IDLE_MS without a submission the vote drops to the lowest level the thermal ceiling allows; a touch or the
+ * next submission brings the top back. The idle callout is iokit/Kernel/BoardGPU.cpp's (darwin_gpu_idle_arm).
+ */
+#define ADRENO_DCVS_WINDOW_NS       100000000ull
+#define ADRENO_DCVS_UP_WINDOW_NS    16000000ull
+#define ADRENO_DCVS_TARGET_PERCENT  60u
+#define ADRENO_DCVS_FRAME_NS        4500000ull
+#define ADRENO_DCVS_CALM_FRAME_NS   10000000ull
+#define ADRENO_DCVS_DOWN_WINDOWS    3u
+#define GPU_TOUCH_RECENT_MS         3000
+
+static bool gpu_dcvs_boost_needed;
+static bool gpu_dcvs_touched;
+static uint64_t gpu_dcvs_busy;
+static uint64_t gpu_dcvs_peak;
+static uint64_t gpu_dcvs_window_at;
+static uint32_t gpu_dcvs_down_windows;
+
+static uint32_t
+adreno_dcvs_next_level(uint32_t current, uint32_t ceiling, const uint32_t *speeds_khz,
+    uint64_t elapsed_ns, uint64_t busy_ticks, uint64_t peak_ticks, uint64_t frame_ns, uint32_t *down_windows, bool *reset_window)
+{
+	const uint64_t peak_ns = peak_ticks * 625 / 12;
+
+	if (current > ceiling) {
+		*down_windows = 0;
+		*reset_window = true;
+		return ceiling;
+	}
+	if (elapsed_ns < ADRENO_DCVS_WINDOW_NS) {
+		const uint64_t work = (busy_ticks * 625 / 12) * speeds_khz[current];
+		const uint64_t frame = peak_ns * speeds_khz[current];
+		uint32_t level = current;
+
+		while (level < ceiling && (frame > frame_ns * speeds_khz[level] ||
+		    (elapsed_ns >= ADRENO_DCVS_UP_WINDOW_NS &&
+		    work * 100 > ADRENO_DCVS_TARGET_PERCENT * elapsed_ns * speeds_khz[level]))) {
+			level++;
+		}
+		*reset_window = level != current;
+		if (*reset_window) {
+			*down_windows = 0;
+		}
+		return level;
+	}
+	{
+		const uint64_t work = (busy_ticks * 625 / 12) * speeds_khz[current];
+		const uint64_t frame = peak_ns * speeds_khz[current];
+		uint32_t level = 1;
+
+		while (level < ceiling && (work * 100 > ADRENO_DCVS_TARGET_PERCENT * elapsed_ns * speeds_khz[level] ||
+		    frame > frame_ns * speeds_khz[level])) {
+			level++;
+		}
+		*reset_window = true;
+		if (level >= current) {
+			*down_windows = 0;
+			return level;
+		}
+		if (++(*down_windows) < ADRENO_DCVS_DOWN_WINDOWS) {
+			return current;
+		}
+		*down_windows = 0;
+		return current - 1;
+	}
+}
+
+static uint64_t
+gpu_dcvs_idle_ticks(void)
+{
+	uint64_t ticks;
+
+	nanoseconds_to_absolutetime((uint64_t)GPU_DCVS_IDLE_MS * NSEC_PER_MSEC, &ticks);
+	return ticks;
+}
+
+static void
+gpu_dcvs_vote(uint32_t level)
+{
+	if (level != 0) {
+		adreno_speed_vote(level);
+	}
+}
+
+static uint32_t
+gpu_dcvs_ceiling(void)
+{
+	const uint32_t top = adreno_dcvs_top;
+	uint32_t most = 0;
+	const uint32_t step = darwin_thermal_step(&most);
+	const uint32_t spared = most / 2;
+
+	if (top <= 1) {
+		return 1;
+	}
+	if (step <= spared || most == 0) {
+		return top;
+	}
+	const uint32_t down = ((step - spared) * (top - 1) + (most - spared) - 1) / (most - spared);
+	return down >= top - 1 ? 1 : top - down;
+}
+
+static bool
+gpu_dcvs_touch_recent(void)
+{
+	static uint64_t window;
+	const uint64_t last = darwin_touched_at(), now = mach_absolute_time();
+
+	if (window == 0) {
+		nanoseconds_to_absolutetime((uint64_t)GPU_TOUCH_RECENT_MS * NSEC_PER_MSEC, &window);
+	}
+	return last != 0 && (now < last || now - last < window);
+}
+
+static uint32_t
+gpu_dcvs_restart_level(void)
+{
+	const uint32_t ceiling = gpu_dcvs_ceiling();
+
+	return gpu_dcvs_touch_recent() || gpu_dcvs_level == 0 ? ceiling : MIN(gpu_dcvs_level, ceiling);
+}
+
+static void
+gpu_dcvs_retune(void)
+{
+	const uint64_t now = mach_absolute_time();
+	uint64_t elapsed_ns;
+	uint32_t speeds_khz[8];
+	bool reset = false;
+
+	if (gpu_dcvs_window_at == 0) {
+		gpu_times();
+		gpu_dcvs_window_at = now;
+		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
+		gpu_dcvs_down_windows = 0;
+		return;
+	}
+	absolutetime_to_nanoseconds(now - gpu_dcvs_window_at, &elapsed_ns);
+	const uint32_t ceiling = gpu_dcvs_ceiling();
+	if (elapsed_ns < ADRENO_DCVS_WINDOW_NS && gpu_dcvs_level == ceiling) {
+		return;
+	}
+	gpu_times();
+	for (uint32_t i = 0; i < adreno_profile->speed_count && i < 8; i++) {
+		speeds_khz[i] = adreno_profile->speeds[i].khz;
+	}
+	uint32_t level = adreno_dcvs_next_level(gpu_dcvs_level, ceiling, speeds_khz, elapsed_ns, gpu_dcvs_busy, gpu_dcvs_peak,
+	    gpu_dcvs_touch_recent() ? ADRENO_DCVS_FRAME_NS : ADRENO_DCVS_CALM_FRAME_NS, &gpu_dcvs_down_windows, &reset);
+	if (reset) {
+		gpu_dcvs_window_at = now;
+		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
+	}
+	if (level != gpu_dcvs_level) {
+		gpu_dcvs_level = level;
+		gpu_dcvs_vote(level);
+	}
+}
+
+/* The idle callout's look (iokit/Kernel/BoardGPU.cpp, with the GPU's lock held): the deadline to come back, or 0 to stop. */
+uint64_t
+darwin_gpu_dcvs_idle(void)
+{
+	if (__atomic_exchange_n(&gpu_dcvs_touched, false, __ATOMIC_ACQ_REL) && adreno_is.kept && adreno_dcvs &&
+	    gpu_dcvs_boost_needed) {
+		gpu_dcvs_level = gpu_dcvs_ceiling();
+		gpu_dcvs_vote(gpu_dcvs_level);
+		gpu_dcvs_window_at = 0;
+		gpu_dcvs_down_windows = 0;
+		gpu_dcvs_boost_needed = false;
+		gpu_dcvs_deadline = mach_absolute_time() + gpu_dcvs_idle_ticks();
+		return gpu_dcvs_deadline;
+	}
+	if (!adreno_is.kept || !adreno_dcvs || gpu_dcvs_boost_needed) {
+		return 0;
+	}
+	if (mach_absolute_time() < gpu_dcvs_deadline) {
+		return gpu_dcvs_deadline;
+	}
+	if (!darwin_gpu_done(gpu_fence) || (rd(adreno_core.base + RBBM_STATUS) & ~1u)) {
+		gpu_dcvs_deadline = mach_absolute_time() + gpu_dcvs_idle_ticks();
+		return gpu_dcvs_deadline;
+	}
+
+	gpu_dcvs_boost_needed = true;
+	gpu_dcvs_vote(1);
+	return 0;
+}
+
+/* A touch: the vote back to the top (bsd/dev/board/input/input.c). */
+void
+darwin_gpu_dcvs_wake(void)
+{
+	if (adreno_dcvs && gpu_dcvs_boost_needed) {
+		__atomic_store_n(&gpu_dcvs_touched, true, __ATOMIC_RELEASE);
+		darwin_gpu_idle_wake();
+	}
+}
+
+uint64_t
+darwin_gpu_dcvs_deadline(void)
+{
+	return adreno_is.kept && adreno_dcvs ? gpu_dcvs_deadline : 0;
+}
+
 /*
  * Whether the 3D core's half (GX) has power and its clock, by the GMU's word for it (the CX half, ours for the whole run):
  * Linux's a6xx_gmu_gx_is_on(). A register of the 3D core read or written while GX has neither is a bus access nobody
@@ -388,6 +615,22 @@ darwin_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	if (room < wanted) {
 		return 0;
 	}
+	bool rearm = gpu_dcvs_boost_needed;
+	if (rearm) {
+		if (adreno_dcvs) {
+			gpu_dcvs_level = gpu_dcvs_restart_level();
+			gpu_dcvs_vote(gpu_dcvs_level);
+			gpu_dcvs_window_at = 0;
+			gpu_dcvs_down_windows = 0;
+		}
+		gpu_dcvs_boost_needed = false;
+	}
+	if (adreno_dcvs) {
+		gpu_dcvs_deadline = mach_absolute_time() + gpu_dcvs_idle_ticks();
+		if (!rearm) {
+			gpu_dcvs_retune();
+		}
+	}
 	gpu_times();
 	if (++gpu_fence == 0) {
 		gpu_fence = 1;
@@ -414,6 +657,9 @@ darwin_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	adreno_ring(0);
 	adreno_ring(gpu_fence);
 	adreno_ring_send();
+	if (adreno_dcvs && rearm) {
+		darwin_gpu_idle_arm(gpu_dcvs_deadline);
+	}
 	return gpu_fence;
 }
 

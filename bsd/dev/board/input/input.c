@@ -23,6 +23,7 @@
 #include <sys/kauth.h>
 #include <sys/proc.h>
 #include <sys/board/cpu.h>
+#include <sys/board/gpu.h>
 #include <sys/board/loader.h>
 #include <sys/board/drivers.h>
 #include <sys/board/input.h>
@@ -167,6 +168,7 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	struct darwin_touch *t;
 
 	darwin_cpufreq_hint();          /* (the interface is about to move: bsd/dev/board/cpufreq/cpufreq.c GOV_HINT_MS) */
+	darwin_gpu_dcvs_wake();         /* (the GPU's idle vote back to the top: bsd/dev/board/gpu/adreno_queue.c) */
 
 	lck_mtx_lock(&touch_lock);
 	if (touch_tail - touch_head == TOUCH_QUEUE) {

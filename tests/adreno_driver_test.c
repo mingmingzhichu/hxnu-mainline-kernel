@@ -118,6 +118,11 @@ void MiniIOMobileFramebufferShow(const uint8_t *pixels __unused, uint32_t width 
 void darwin_mmio_watch(const char *name __unused, uint32_t physical __unused) {}
 void DarwinGPUStart(void) {}
 void DarwinGPUStop(void) {}
+/* runtime DCVS's callout and its inputs: the idle callout is BoardGPU.cpp's here */
+void darwin_gpu_idle_arm(uint64_t deadline __unused) {}
+void darwin_gpu_idle_wake(void) {}
+uint32_t darwin_thermal_step(uint32_t *of) { if (of != NULL) { *of = 0; } return 0; }
+uint64_t darwin_touched_at(void) { return 0; }
 /* what the GPU's user clients hold, from BoardGPU.cpp (for the log at a fault): none here */
 int darwin_gpu_memory_report(char *out, size_t room) { if (room > 0) { out[0] = 0; } return 0; }
 void darwin_tl(const char *format, ...) __printflike(1, 2);

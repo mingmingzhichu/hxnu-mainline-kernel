@@ -71,6 +71,9 @@
  *                      given back when the run ends (adreno_dirty=1: left as a panic leaves it)
  *   adreno_speed=N     step 17 asks the GMU for the 3D core's Nth speed: 1 315 MHz, 2 450 MHz,
  *                      3 550 MHz (the default: the most this phone's GPU is rated for)
+ *   adreno_dcvs=1      with adreno_keep=1: runtime DCVS (adreno_queue.c); the 3D core's speed is
+ *                      voted among the board's levels by what the last submissions did, and drops
+ *                      to the lowest the thermal ceiling allows after 3 s without one
  *   adreno_blind=1     step 20 starts the command processor with its microcode nowhere, and
  *   adreno_stream1=N   step 18 leaves the core's second stream out (0) or gives it an empty
  *                      context of its own (2): what the SMMU then records shows what the core

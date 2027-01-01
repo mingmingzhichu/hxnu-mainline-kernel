@@ -253,6 +253,10 @@ extern const struct darwin_gpu_far *adreno_far;
 bool adreno_far_range(bool start, uint64_t *value);
 #define GMU_MATCH               1               /* ... by this entry of the stream table; 0 is kept for the 3D core */
 extern uint32_t adreno_core_khz;        /* the speed the GMU was asked to run the 3D core at */
+extern uint32_t adreno_vote_khz;        /* the speed voted last by runtime DCVS (0: none) */
+extern uint32_t adreno_dcvs;            /* non-zero: runtime DCVS votes between the board's levels (adreno_queue.c) */
+extern uint32_t adreno_dcvs_top;        /* ... the highest level the GMU was told of */
+bool adreno_speed_vote(uint32_t level); /* a vote for a level at runtime; false and voting off when the GMU refuses it */
 
 /* The way back, each as far as the GMU is up: the core given back and the GMU into reset; its votes in RPMh dropped. */
 void adreno_gmu_slumber(void);

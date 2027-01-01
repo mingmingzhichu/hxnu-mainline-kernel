@@ -135,6 +135,8 @@ void darwin_gpu_ib(uint64_t ib[2], uint32_t * words) { ib[0] = ib[1] = 0; *words
 void darwin_gpu_report(const char *) { }
 bool darwin_gpu_recover(void) { return false; }
 void darwin_gpu_stop(void) { }
+uint64_t darwin_gpu_dcvs_deadline(void) { return 0; }
+uint64_t darwin_gpu_dcvs_idle(void) { return 0; }
 uint64_t darwin_gpu_fixed(uint64_t, uint64_t) { return 0; }
 
 /* ---- the rest of the kernel ---- */
