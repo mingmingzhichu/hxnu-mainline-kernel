@@ -18,11 +18,6 @@ on:
           - macos-26
   push:
 
-# one build per ref: a queue of duplicate dispatches is cancelled down to the latest
-concurrency:
-  group: build-hotdogb-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
