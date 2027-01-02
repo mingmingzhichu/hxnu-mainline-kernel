@@ -209,14 +209,14 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'),
                  'wifi-wcn3990': ('rpmh', 'pins', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
                  'speaker-tfa9874': ('pins', 'rpmh', 'smmu'), 'haptic-aw8697': ('pins',),
-                 'torch-pm8150l': ('spmi',), 'touch-rmi4': ('pins', 'rpmh'),
+                 'torch-pm8150l': ('spmi',), 'charger-smb5': ('spmi',), 'touch-rmi4': ('pins', 'rpmh'),
                  'modem-sm7325': ('ipc', 'rpmh', 'smmu', 'ipa'),
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
 # ... and the streams of the SMMU that a part's DMA comes in on: each [stream ID, mask], from the device tree's iommus
 STREAMS_OF = {'speaker-aw88261': ('audio_stream',), 'speaker-tfa9874': ('audio_stream',), 'wifi-wcn6750': ('wifi_stream',), 'wifi-wcn3990': ('wifi_stream',),
               'camera-sm7325': ('camera_stream',),
               'modem-sm7325': ('ipa_stream', 'ipa_uc_stream')}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'torch-pm8150l', 'camera-sm7325')    # ... these through the arbiter's channels as well
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'torch-pm8150l', 'camera-sm7325', 'charger-smb5')    # ... these through the arbiter's channels as well
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
 # first where there is one. (doc/boot/boot-args.md has every argument; a test holds these names to it.)
 FEATURE_BOOTARGS = {
@@ -244,6 +244,7 @@ FEATURE_BOOTARGS = {
     'imu-bmi160': 'sensors=1 looks; sensors=2 follows the orientation',
     'torch-pm8350c': 'torch=1 looks; torch=3 is the light for Darwin',
     'torch-pm8150l': 'torch=1 looks; torch=3 is the light for Darwin',
+    'charger-smb5': 'charger=1',
     'camera-sm7325': 'cam=N',
     'wifi-wcn6750': 'wifi=1',
     'wifi-wcn3990': 'wifi=1; wcn3990_step=N',

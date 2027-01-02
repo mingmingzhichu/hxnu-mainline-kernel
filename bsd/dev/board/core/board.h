@@ -76,6 +76,7 @@ enum {
 	                                         * as redwood has it (bsd/dev/board/bluetooth/bt_wcn6750.c, bsd/dev/board/bluetooth/bt_host.c) */
 	DARWIN_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
 	DARWIN_HAS_TOUCH_SYNAPTICS = 1u << 23,  /* a Synaptics TCM touch screen on SPI, wired as touch { } says (bsd/dev/board/input/synaptics.c) */
+	DARWIN_HAS_CHARGER_SMB5 = 1u << 30,     /* the PM8150B's SMB5 charger, driven from the kernel (bsd/dev/board/power/charger.c) */
 };
 
 /* how the panel's light is set (bsd/dev/board/video/backlight.c) */

@@ -84,6 +84,7 @@ global surfaces.
 | `bsd/dev/board/core/bench.c` | Measurements: how fast the cores get at memory, how busy each core is. | - / `membench=`, `cpuload=` | any |
 | `bsd/dev/board/power/thermal.c` | Reads TSENS; holds CPU groups and the panel back when hot. | `thermal { }` / `thermal=` | data |
 | `bsd/dev/board/power/battery.c` | The battery as the UEFI's charger drivers report it to the loader. | `battery-uefi` / `battery=1` | any phone whose loader provides it |
+| `bsd/dev/board/power/charger.c` | The PM8150B's SMB5 charger limits set by the kernel from the port's type and the battery's temperature (5 V: input current limit and battery fast-charge current); the loader's UEFI TakeAction stops once it takes the charger over. | `charger-smb5` / `charger=1` | part: the PM8150B's SMB5 (SPMI slave 2, peripherals 0x10 to 0x16); the policy is the SM8150's |
 | `bsd/dev/board/core/cputop.c` | Which processes use the CPU (`cputop=S`). | - | any |
 
 The frequency table of a group is read as Linux's `qcom-cpufreq-hw.c` reads it for the source and the multiplier, up

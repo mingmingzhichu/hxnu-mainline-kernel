@@ -152,6 +152,9 @@ darwin_drivers_init(void)
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		darwin_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */
 	}
+	if (CONFIG_CHARGER_SMB5) {
+		darwin_charger_init();  /* boot-arg charger=1: the PM8150B's charger limits, the kernel's own */
+	}
 	if (CONFIG_USB_LOG) {
 		darwin_usb_log_init();  /* boot-arg usb_log=1: the kernel's log over the cable (bsd/dev/board/core/usb_log.c) */
 	}
@@ -276,6 +279,7 @@ static const struct {
 	PUT_AWAY(ft5x06),              /* ... this one's bus's pins given back as they were found */
 	PUT_AWAY(touch_spi),
 	PUT_AWAY(torch),               /* the flashlight off, if it was lit */
+	PUT_AWAY(charger),             /* the charger's limits back to the firmware's safe ones (charger.c) */
 	PUT_AWAY(backlight),           /* the panel's light back where the loader expects it */
 	PUT_AWAY(display),             /* the panel back on the firmware's framebuffer, the frame on it copied there (iokit/Kernel/MiniIOMobileFramebuffer.cpp) */
 	PUT_AWAY(thermal),             /* the processors' groups back at the rows they were found at */

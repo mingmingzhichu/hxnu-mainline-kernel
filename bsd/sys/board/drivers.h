@@ -42,6 +42,7 @@ void darwin_prof_start(void);          /* darwin_prof=NAME: a sampling profiler 
 void darwin_buttons_init(void);        /* buttons=1: the power and volume keys */
 void darwin_rtc_init(void);            /* the PMIC's clock, read once (rtc=0: not read) */
 void darwin_battery_init(void);        /* battery=1: the charger's state, which the loader shares */
+void darwin_charger_init(void);        /* charger=1: the PM8150B's charger limits (feature charger-smb5) */
 void darwin_usb_log_init(void);        /* usb_log=1: the kernel's log (msgbuf) read over the USB cable */
 void darwin_ufs_init(void);            /* ufs=2 to xnuloader: the phone's storage, read only, through the loader */
 void darwin_net_init(void);            /* en0, if there is something to carry its frames: sys/board/net.h */
@@ -113,6 +114,7 @@ void darwin_synaptics_rmi4_quiesce(void);
 void darwin_ft5x06_quiesce(void);
 void darwin_touch_spi_quiesce(void);
 void darwin_torch_quiesce(void);
+void darwin_charger_quiesce(void);
 void darwin_backlight_quiesce(void);
 void darwin_display_quiesce(void);
 void darwin_thermal_quiesce(void);

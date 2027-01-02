@@ -32,7 +32,7 @@
 #define printf darwin_say
 
 #define LOADER_BATTERY_MAGIC            0x2154544142574452ULL
-#define LOADER_BATTERY_VERSION          1
+#define LOADER_BATTERY_VERSION          2
 #define LOADER_BATTERY_VALID            (1u << 0)
 #define LOADER_BATTERY_PRESENT          (1u << 1)
 #define LOADER_BATTERY_CHARGER_PRESENT  (1u << 2)
@@ -48,6 +48,9 @@ struct loader_battery {
 	uint32_t flags;
 	int32_t soc_percent, voltage_mv, current_ma, temperature_c;
 	uint32_t charger_action, polls, failures, reserved;
+	uint32_t reserved2[2];          /* (the loader's fields end at 64 bytes: its one cache line) */
+	volatile uint32_t kernel_charger; /* (the kernel's charger driver drives the charger: charger.c; its own line) */
+	uint32_t reserved3[15];         /* (the rest of that line) */
 };
 
 static volatile struct loader_battery *shared_battery;
@@ -397,6 +400,28 @@ SYSCTL_INT(_kern_darwin, OID_AUTO, battery_cycles, CTLFLAG_RD | CTLFLAG_LOCKED,
     &battery_cycles, 0, "the battery's charge cycles (0 if unknown)");
 SYSCTL_INT(_kern_darwin, OID_AUTO, battery_from_dsp, CTLFLAG_RD | CTLFLAG_LOCKED,
     &battery_source_dsp, 0, "1 when the values come from the audio DSP's battery manager");
+
+/*
+ * The kernel's own charger driver (bsd/dev/board/power/charger.c, charger=1) has taken the charger over: while
+ * the word is set, xnuloader keeps reading the battery's state through UEFI for us but stops calling UEFI's
+ * TakeAction (boot/loader/src/charger.c), so the firmware's state machine no longer writes the charger's limits
+ * under ours. The word is in the second cache line of the shared page, which the loader only reads (never
+ * writes back) and drops from its cache before looking; written here through the uncached mapping.
+ */
+bool
+darwin_battery_share_takeover(bool on)
+{
+	if (shared_battery == NULL) {
+		return false;
+	}
+	shared_battery->kernel_charger = on ? 1u : 0u;
+#if defined(__arm64__) || defined(__aarch64__)
+	__asm__ volatile ("dsb sy" ::: "memory");
+#else
+	__asm__ volatile ("" ::: "memory");     /* (the host tests on another processor) */
+#endif
+	return true;
+}
 
 void
 darwin_battery_report(const struct darwin_battery_state *b)

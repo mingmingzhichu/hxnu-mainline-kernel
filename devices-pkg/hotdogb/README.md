@@ -20,6 +20,7 @@ from RAM; a reboot brings Android back. It needs an unlocked bootloader.
 | Brightness | `backlight { }` / `backlight=` | DCS data present (90 Hz switch key not in new driver yet) |
 | Temperature | `thermal { }` / `thermal=` | data present |
 | GPU | `gpu-a660` / `gpu=1` | Adreno 640 data present; a640 specifics to verify |
+| Charging | `charger-smb5` / `charger=1` | PM8150B SMB5 driven by the kernel (input and battery current, 5 V) |
 | Sound, camera, Wi-Fi, haptics | | drivers to port (TFA9874, PM8150L torch, AW8697, WCN3990, modem-sm8150) |
 
 ## Where the values come from

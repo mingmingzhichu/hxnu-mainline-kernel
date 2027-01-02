@@ -79,13 +79,14 @@ K:	backlight { }; backlight=
 
 BATTERY
 F:	bsd/dev/board/power/battery.c
+F:	bsd/dev/board/power/charger.c
 F:	bsd/sys/board/battery.h
 F:	bsd/dev/board/power/battery_core.h
 F:	bsd/dev/board/power/plug_watch_core.h
 F:	iokit/Kernel/BoardBattery.cpp
 T:	tests/battery_driver_test.c
 T:	tests/plug_watch_test.c
-K:	battery-uefi; battery=
+K:	battery-uefi, charger-smb5; battery=, charger=
 
 BLUETOOTH
 F:	bsd/dev/board/bluetooth/bt_uart.c

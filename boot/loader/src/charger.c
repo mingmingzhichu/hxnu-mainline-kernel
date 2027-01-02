@@ -16,11 +16,12 @@ soc_from_voltage(uint32_t mv)
 }
 
 /* Status query through the firmware's charger protocols (the calls follow SM8150's ABI: no self argument). */
+static int charger_taken_by_kernel;
 static void
 charger_poll(void)
 {
 	struct qcom_battery_status status;
-	uint32_t action = 0xffffffffu, flags = 0, voltage = 0;
+	uint32_t action = 0xffffffffu, flags = 0, voltage = 0, kernel_charger;
 	uint8_t present = 0, plugged = 0;
 	efi_status s;
 	efi_status presence_status = (efi_status)-1, charger_status = (efi_status)-1;
@@ -30,6 +31,13 @@ charger_poll(void)
 	if (!charger_enabled) {
 		return;
 	}
+	/*
+	 * The kernel's charger driver (boot-arg charger=1) writes kernel_charger in the second cache line of the
+	 * page, with its caches off: drop this core's copy of that line so the word from the other core is read.
+	 */
+	flush_dcache((uint64_t)(uintptr_t)&charger_shared.kernel_charger,
+	    (uint64_t)(uintptr_t)&charger_shared.kernel_charger + sizeof(charger_shared.kernel_charger));
+	kernel_charger = charger_shared.kernel_charger;
 	memset(&status, 0, sizeof(status));
 
 	charger_shared.sequence++;
@@ -54,13 +62,17 @@ charger_poll(void)
 		s = gauge_status;
 		if (!EFI_ERROR(s)) {
 			charger_shared.charger_action = action;
+			if (kernel_charger && !charger_taken_by_kernel) {
+				charger_taken_by_kernel = 1;
+				print("battery: the kernel's charger driver drives the charger; UEFI TakeAction is left to it\n");
+			}
 			/*
 			 * Get then Take, as QcomChargerApp: Take is the charging state machine, so
 			 * while a charger is attached the firmware actually starts and keeps the charge
 			 * (current/voltage limits and JEITA stay its own, applied inside Take).  With no
 			 * charger the actions are waits and shutdown orders, not for a running kernel.
 			 */
-			if (plugged) {
+			if (plugged && !kernel_charger) {
 				efi_status take_status = QCOM_CHARGER->take_action(action, &status);
 
 				if (EFI_ERROR(take_status)) {
@@ -116,6 +128,5 @@ charger_poll(void)
 	}
 	__asm__ volatile ("dmb ish" ::: "memory");
 	charger_shared.sequence++;
-	clean_dcache((uint64_t)(uintptr_t)&charger_shared,
-	    (uint64_t)(uintptr_t)&charger_shared + sizeof(charger_shared));
+	clean_dcache((uint64_t)(uintptr_t)&charger_shared, (uint64_t)(uintptr_t)&charger_shared.kernel_charger);
 }

@@ -15,6 +15,8 @@
 	// ddr-rpmh        memory bandwidth votes through RPMh (ddr=); needs rpmh { } in the SoC file
 	// battery-uefi    the battery as the firmware reports it to the loader (battery=1); needs uefi-charger in
 	// loader { }
+	// charger-smb5    the PM8150B's SMB5 charger limits driven from the kernel (charger=1); needs spmi { } with
+	// channels in the SoC file
 	// buttons-pmic    power and volume keys on the PMIC through the SPMI arbiter (buttons=1); needs buttons { },
 	// and spmi { } in the SoC file
 	// adsp            the audio DSP: sound, and the battery manager behind it (adsp=1); needs adsp { }

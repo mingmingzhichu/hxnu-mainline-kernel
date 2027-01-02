@@ -18,6 +18,16 @@ config BATTERY_FROM_LOADER
 	  What Qualcomm's UEFI reports of the battery, read by the loader and given to Darwin's power source
 	  (bsd/dev/board/power/battery.c, battery=1). Any phone whose UEFI has those protocols.
 
+config CHARGER_SMB5
+	bool "The PM8150B's charger (SMB5), driven by the kernel"
+	default y
+	select QCOM_SPMI
+	help
+	  The PM8150B's charger limits set from the port's type and the battery's temperature (input current, battery
+	  current, 5 V only), as the phone's Android charger driver does (bsd/dev/board/power/charger.c, charger=1).
+	  The loader keeps reading the battery through UEFI; once this driver takes the charger over, its UEFI
+	  TakeAction is left to it, so the firmware's state machine no longer writes over these limits.
+
 config QCOM_THERMAL
 	bool "Temperatures (TSENS) and holding the processors and the panel back when hot"
 	default y

@@ -38,6 +38,13 @@ void darwin_battery_source_lost(const char *why);
 int darwin_battery_temperature(void);
 bool darwin_battery_went_quiet(void);
 
+/*
+ * The kernel's charger driver (power/charger.c, charger=1) drives the charger itself: with the word set, the
+ * loader stops calling UEFI's TakeAction and only keeps reading the battery's state. False if there is no
+ * shared page.
+ */
+bool darwin_battery_share_takeover(bool on);
+
 /* iokit/Kernel/BoardBattery.cpp: with every reading; the first one makes the service. One caller at a time. */
 void DarwinBatteryReport(const struct darwin_battery_state *state);
 __END_DECLS

@@ -32,6 +32,9 @@ struct cache {
 	uint32_t flags;
 	int32_t soc_percent, voltage_mv, current_ma, temperature_c;
 	uint32_t charger_action, polls, failures, reserved;
+	uint32_t reserved2[2];
+	volatile uint32_t kernel_charger;
+	uint32_t reserved3[15];
 };
 
 static _Alignas(16) uint8_t page[PAGE];
@@ -182,7 +185,7 @@ phone(const char *name)
 	snprintf(arguments, sizeof(arguments), "battery=1 battery_shared_pa=%#llx", CACHE_PA);
 	boot_args = arguments;
 	cache->magic = MAGIC;
-	cache->version = 1;
+	cache->version = 2;
 	cache->size = sizeof(*cache);
 }
 
@@ -344,7 +347,7 @@ goes_bad_later(void)
 	publish(VALID | PRESENT | VOLTAGE_VALID, 12, 3400, 0, 27);
 	usleep(250 * 1000);
 	CHECK(s("battery_soc") == 61, "another version: %d", s("battery_soc"));
-	cache->version = 1;
+	cache->version = 2;
 	cache->size = 8;
 	publish(VALID | PRESENT | VOLTAGE_VALID, 13, 3400, 0, 27);
 	usleep(250 * 1000);
@@ -359,12 +362,12 @@ static void
 another_version(void)
 {
 	phone("phone-cmd");
-	cache->version = 2;
+	cache->version = 3;
 	publish(VALID, 50, 0, 0, 20);
 	darwin_battery_init();
 	usleep(250 * 1000);
 	CHECK(s("battery_soc") == -1, "a cache of a layout this driver does not know is not read: %d", s("battery_soc"));
-	CHECK(logged("battery: bad xnuloader cache at") && logged("version 2"), "and why is said: %s", log_text);
+	CHECK(logged("battery: bad xnuloader cache at") && logged("version 3"), "and why is said: %s", log_text);
 }
 
 /* a loader that gave no address, a kernel that was not asked, a board without the feature: nothing mapped */

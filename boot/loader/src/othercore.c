@@ -276,7 +276,7 @@ static uint64_t shot_width, shot_height, shot_stride;
  * therefore the one safe place to call it; XNU only reads this cache.
  */
 #define LOADER_BATTERY_MAGIC            0x2154544142574452ULL /* "RDWBATT!" */
-#define LOADER_BATTERY_VERSION          1
+#define LOADER_BATTERY_VERSION          2
 #define LOADER_BATTERY_VALID            (1u << 0)
 #define LOADER_BATTERY_PRESENT          (1u << 1)
 #define LOADER_BATTERY_CHARGER_PRESENT  (1u << 2)
@@ -289,14 +289,11 @@ struct loader_battery {
 	uint32_t version, size;
 	volatile uint32_t sequence;
 	uint32_t flags;
-	int32_t soc_percent;
-	int32_t voltage_mv;
-	int32_t current_ma;
-	int32_t temperature_c;
-	uint32_t charger_action;
-	uint32_t polls;
-	uint32_t failures;
-	uint32_t reserved;
+	int32_t soc_percent, voltage_mv, current_ma, temperature_c;
+	uint32_t charger_action, polls, failures, reserved;
+	uint32_t reserved2[2];          /* (the loader's fields end at 64 bytes: its one cache line) */
+	volatile uint32_t kernel_charger; /* (the kernel's charger driver drives the charger: charger.c; its own line) */
+	uint32_t reserved3[15];         /* (the rest of that line) */
 };
 
 /*
