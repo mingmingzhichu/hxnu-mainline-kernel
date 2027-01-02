@@ -16,8 +16,9 @@
  *                a dedicated charger (DCP, QC2, QC3): 2000 mA in, 2000 mA to the battery at 5 V
  *                a charging downstream port (CDP): 1500 mA
  *                a computer's standard port (SDP): left as it is (500 mA)
- *                Type-C 3 A source: 3000 mA; 1.5 A / OCP: 1500 mA; an untyped port: 1000 mA, or 1500 mA
- *                while BC1.2 has not finished
+ *                Type-C 3 A source: 3000 mA; 1.5 A / OCP: 1500 mA; a cable whose Type-C status is up while
+ *                BC1.2 has no result yet (APSD not done): 1500 mA, keeping the input limit the firmware
+ *                set; an untyped port: 1000 mA
  *   temperature  the battery's from Darwin's power source (darwin_battery_temperature(), battery=1): the
  *                plan's cell limits (1500 mA over 43 C or under 10 C, 2000 mA over 40 C, 1000 mA on the
  *                charger's own soft JEITA flag, the 500 mA floor while hard JEITA or over 45 C), unchanged
@@ -315,8 +316,8 @@ smb5_plan_fastcharge(const struct smb5_regs *regs, int battery_temp_c)
 		.icl_ma = SMB5_SAFE_ICL_MA,
 		.fcc_ma = SMB5_SAFE_FCC_MA,
 	};
-	bool apsd_done, is_dcp_hvdcp, is_cdp, is_ocp, is_float, is_typec_high;
-	unsigned rp_ma, base_icl, base_fcc;
+	bool apsd_done, is_dcp_hvdcp, is_cdp, is_ocp, is_float, is_typec_high, attached_unknown;
+	unsigned rp_ma, base_icl, base_fcc, icl_now;
 
 	if (regs->apsd_result & SMB5_APSD_SDP) {
 		return plan;
@@ -330,7 +331,15 @@ smb5_plan_fastcharge(const struct smb5_regs *regs, int battery_temp_c)
 	is_ocp = apsd_done && (regs->apsd_result & SMB5_APSD_OCP) != 0;
 	is_float = apsd_done && (regs->apsd_result & SMB5_APSD_FLOAT) != 0;
 	rp_ma = smb5_typec_rp_ma(regs->typec_sink);
-	is_typec_high = rp_ma >= 1500u;
+	/*
+	 * A port whose Type-C status is there (the cable seen) but whose BC1.2 APSD has not finished -- or
+	 * never ran -- is not known to be a computer's SDP: the SDP is a result bit, and wait for it rather
+	 * than leave the firmware's UEFI TakeAction it no longer runs with 500 mA to the battery (less than
+	 * a running system draws, so the battery went down on the cable). Treated as untyped: 1.5 A in and
+	 * to the battery, the input limit the loader's firmware set stays the ceiling.
+	 */
+	attached_unknown = !apsd_done && regs->typec_sink != 0;
+	is_typec_high = rp_ma >= 1500u || attached_unknown;
 	if (!is_dcp_hvdcp && !is_cdp && !is_typec_high && !is_ocp && !is_float) {
 		return plan;
 	}
@@ -350,9 +359,16 @@ smb5_plan_fastcharge(const struct smb5_regs *regs, int battery_temp_c)
 	    is_cdp ? 1500u : rp_ma >= 3000u ? SMB5_FAST_FCC_MAX_MA :
 	    (is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
 
-	if (!apsd_done) {
+	if (!apsd_done && !attached_unknown) {
 		base_icl = base_icl < SMB5_UNTYPED_MA ? base_icl : SMB5_UNTYPED_MA;
 		base_fcc = base_fcc < SMB5_UNTYPED_MA ? base_fcc : SMB5_UNTYPED_MA;
+	}
+	if (attached_unknown) {
+		/* what the firmware already allows on the input stays (it does not get lowered here) */
+		icl_now = (unsigned)regs->icl * SMB5_CURRENT_STEP_MA;
+		if (icl_now > base_icl) {
+			base_icl = icl_now;
+		}
 	}
 
 	if ((regs->temp_status & SMB5_TEMP_SOFT_MASK) != 0) {
