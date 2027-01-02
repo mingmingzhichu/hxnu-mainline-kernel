@@ -84,7 +84,8 @@ bool
 darwin_firmware_read(struct darwin_firmware *file, const char *root, const char *name, uint64_t most)
 {
 	uint64_t size = 0;
-	const uint8_t *const data = darwin_image_file("fw", name, &size, NULL);
+	/* (the image's directory is the one the driver asked for: fw for most, fw-adsp-hotdogb for the DSP's) */
+	const uint8_t *const data = darwin_image_file(root != NULL ? root : "fw", name, &size, NULL);
 
 	*file = (struct darwin_firmware){ 0 };
 	if (data != NULL && size != 0 && size <= most) {
@@ -118,7 +119,7 @@ darwin_firmware_exists(const char *root, const char *name, uint64_t *size)
 	uint64_t found = 0;
 	vnode_t vnode;
 
-	if (darwin_image_file("fw", name, &found, NULL) == NULL) {
+	if (darwin_image_file(root != NULL ? root : "fw", name, &found, NULL) == NULL) {
 		vnode = firmware_lookup(root, name, path, sizeof(path));
 		if (vnode == NULLVP) {
 			return false;

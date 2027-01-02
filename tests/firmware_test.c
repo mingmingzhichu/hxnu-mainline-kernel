@@ -48,7 +48,7 @@ static char looked_up[300];
 const uint8_t *
 darwin_image_file(const char *dir, const char *name, uint64_t *size, int *disk)
 {
-	CHECK(strcmp(dir, "fw") == 0 && disk == NULL, "%s", dir);
+	CHECK(strncmp(dir, "fw", 2) == 0 && disk == NULL, "%s", dir);
 	if (strcmp(name, "a.bin") != 0 && strcmp(name, "both.bin") != 0) {
 		return NULL;
 	}
