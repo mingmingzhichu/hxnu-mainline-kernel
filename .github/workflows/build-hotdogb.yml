@@ -16,6 +16,8 @@ on:
         options:
           - macos-15
           - macos-26
+          - macos-14
+          - macos-latest
   push:
 
 permissions:
