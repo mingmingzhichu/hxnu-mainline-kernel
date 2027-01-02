@@ -45,7 +45,7 @@ extern struct msgbuf *msgbufp;
 #define USB_LOG_DATA_BYTES      0x2000u
 #define USB_LOG_MOST            4096u
 
-/* DWC3 registers (offset from 0x0a600000), as in coral's usb header */
+/* DWC3 registers (offset from the controller's base, soc: usb { }), as in coral's usb header */
 enum {
 	DWC_GCTL        = 0xc110,
 	DWC_EVENT_LOW   = 0xc400,
@@ -87,7 +87,6 @@ enum {
 
 /* the apps SMMU and the controller's stream there (coral_usb.h) */
 #define USB_LOG_STREAM          0x140u
-#define USB_LOG_SMMU_BASE       0x15000000u
 #define USB_LOG_SMMU_SIZE       0x100000u
 
 static vm_offset_t usb_log_regs, usb_log_smmu, usb_log_gcc, usb_log_wrapper;
@@ -582,7 +581,13 @@ usb_run(struct usb_log_device *u)
 static unsigned
 usb_log_begin(void)
 {
-	usb_log_gcc = ml_io_map(0x00100000, 0x90000);
+	const struct darwin_board *board = darwin_board();
+
+	/* the addresses are the board's data (soc: clocks { } gcc, smmu { } apps, usb { }); none on a board without them */
+	if (board->clocks.gcc == 0 || board->smmu.apps == 0 || board->usb.controller == 0 || board->usb.wrapper == 0) {
+		return 11;
+	}
+	usb_log_gcc = ml_io_map(board->clocks.gcc, 0x90000);
 	if (!usb_log_gcc) {
 		return 2;
 	}
@@ -593,9 +598,9 @@ usb_log_begin(void)
 	if (misc_rd(usb_log_gcc, 0xf010) >> 31 || misc_rd(usb_log_gcc, 0xf078) >> 31) {
 		return 4;
 	}
-	usb_log_regs = ml_io_map(0x0a600000, DWC_BYTES);
-	usb_log_smmu = ml_io_map(USB_LOG_SMMU_BASE, USB_LOG_SMMU_SIZE);
-	usb_log_wrapper = ml_io_map(0x0a6f8800, 0x100);
+	usb_log_regs = ml_io_map(board->usb.controller, DWC_BYTES);
+	usb_log_smmu = ml_io_map(board->smmu.apps, USB_LOG_SMMU_SIZE);
+	usb_log_wrapper = ml_io_map(board->usb.wrapper, 0x100);
 	if (!usb_log_regs || !usb_log_smmu || !usb_log_wrapper) {
 		return 5;
 	}

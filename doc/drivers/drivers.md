@@ -30,6 +30,7 @@ needs its feature in the board's `features`.
 | `iokit/Kernel/GenericARMPE.cpp` | The platform expert: CPUs, the time of day, the wakes powerd asks for. | any |
 | `bsd/dev/board/core/board.c` | Which board this is; `hw.board.*`. | data |
 | `bsd/dev/board/core/drivers.c` | The list every driver below is started from, in order, and the one they are put away by at a run's end. | any |
+| `bsd/dev/board/core/usb_log.c` | The kernel's log over the USB cable as a vendor-specific device on the phone's DWC3 controller (`usb_log=1`; the loader hands it a 16 KiB DMA page and stays off the cable), read from a computer with WinUSB or `usb_log.py`; also used on a run with `bootcpu=0 cpus=8` when the loader no longer has a core of its own. | data (`clocks { }` gcc, `smmu { }` apps, `usb { }`); part: a DWC3 controller at 0x0a600000 with its wrapper |
 
 ## Stand-ins for Apple's closed kernel extensions
 

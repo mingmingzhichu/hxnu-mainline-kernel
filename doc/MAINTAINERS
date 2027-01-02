@@ -123,6 +123,7 @@ F:	bsd/dev/board/soc/soc.c
 F:	bsd/dev/board/soc/soc.h
 F:	bsd/dev/board/core/bringup.h
 F:	bsd/dev/board/core/drivers.c
+F:	bsd/dev/board/core/usb_log.c
 F:	bsd/dev/board/core/early_boot.c
 F:	bsd/dev/board/core/var_template.c
 F:	bsd/sys/board/var_template.h

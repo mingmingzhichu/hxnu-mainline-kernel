@@ -192,6 +192,12 @@ struct darwin_board {
 		uint32_t tlmm;                  /* where GPIO 0's registers are; GPIO n's are 0x1000 n further */
 	} pins;
 
+	/* the USB device controller and its wrapper (soc: usb { }), for the kernel's USB log (core/usb_log.c) */
+	struct {
+		uint32_t controller;            /* DWC3's registers (qcom,dwc3's dwc3@ reg "dwc3-regs", offset 0) */
+		uint32_t wrapper;               /* its GLUE/QSCRATCH registers (qcom,dwc3's reg "dwc3-wrapper") */
+	} usb;
+
 	/* the SMMU that stands between the SoC's devices and memory (soc: smmu { }); the GPU has its own (adreno { }) */
 	struct {
 		uint32_t apps;

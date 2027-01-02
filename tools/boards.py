@@ -106,6 +106,7 @@ SOC_SCHEMA = {
     'adreno': {'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
                'smmu': (int, True), 'pdc': (int, True), 'qfprom': (int, True), 'tsens': (int, False)},
     'pins': {'tlmm': (int, True)},
+    'usb': {'controller': (int, True), 'wrapper': (int, True)},
     'smmu': {'apps': (int, True), **{key: ([int], False) for key in SMMU_STREAMS}},
     'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
                **{key: (int, True) for key in CAMCC_OFFSETS + CAMCC_SOURCES},
@@ -1126,6 +1127,9 @@ def table_text(socs, boards):
         pins = soc.get('pins')
         if pins:
             out.append(f'\t\t.pins = {{ .tlmm = {pins["tlmm"]:#010x} }},')
+        usb = soc.get('usb')
+        if usb:
+            out.append(f'\t\t.usb = {{ .controller = {usb["controller"]:#010x}, .wrapper = {usb["wrapper"]:#010x} }},')
         camera = soc.get('camera')
         if camera:
             out += ['\t\t.camera = {',

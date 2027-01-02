@@ -21,13 +21,13 @@ STARTS(darwin_bt_wcn6750_init) STARTS(darwin_hid_init)
 STARTS(darwin_scmi_perf_init)
 STARTS(darwin_input_init) STARTS(darwin_cpufreq_init) STARTS(darwin_virtio_input_init) STARTS(darwin_fts_init) STARTS(darwin_synaptics_init)
 STARTS(darwin_ft5x06_init) STARTS(darwin_touch_spi_init)
-STARTS(darwin_goodix_init) STARTS(darwin_prof_start) STARTS(darwin_buttons_init) STARTS(darwin_rtc_init) STARTS(darwin_battery_init)
+STARTS(darwin_goodix_init) STARTS(darwin_prof_start) STARTS(darwin_buttons_init) STARTS(darwin_rtc_init) STARTS(darwin_battery_init) STARTS(darwin_charger_init) STARTS(darwin_usb_log_init)
 STARTS(darwin_ufs_init) STARTS(darwin_net_init) STARTS(darwin_display_scan_init) STARTS(darwin_adreno_init) STARTS(darwin_backlight_init)
 STARTS(darwin_thermal_init) STARTS(darwin_wifi_init) STARTS(darwin_adsp_init) STARTS(darwin_mpss_init) STARTS(darwin_audio_init)
 STARTS(darwin_virtio_sound_init) STARTS(darwin_speaker_init) STARTS(darwin_haptic_init) STARTS(darwin_imu_init) STARTS(darwin_torch_init)
 STARTS(darwin_camera_init) STARTS(darwin_virtio_blk_init) STARTS(darwin_sparse_init) STARTS(darwin_apfs_check_init)
 STARTS(darwin_panel_init) STARTS(wcn3990_mpss_init) STARTS(darwin_synaptics_rmi4_init)
-STARTS(darwin_adreno_stop) STARTS(darwin_wifi_stop) STARTS(wcn3990_mpss_stop) STARTS(darwin_adsp_stop) STARTS(darwin_mpss_stop)
+STARTS(darwin_usb_log_stop) STARTS(darwin_adreno_stop) STARTS(darwin_wifi_stop) STARTS(wcn3990_mpss_stop) STARTS(darwin_adsp_stop) STARTS(darwin_mpss_stop)
 
 /* the endings: each writes its name down, and the one a scenario names panics, which in the kernel is loader_return() once more */
 static const char *panics_in;
@@ -35,7 +35,7 @@ static void panic_in_the_middle(void);
 #define ENDS(name) void darwin_##name##_quiesce(void); void darwin_##name##_quiesce(void) { \
 	strcat(started, #name " "); if (panics_in != NULL && strcmp(panics_in, #name) == 0) { panic_in_the_middle(); } }
 ENDS(bt_uart) ENDS(ufs) ENDS(adreno) ENDS(wifi) ENDS(bt_wcn6750) ENDS(adsp) ENDS(mpss) ENDS(ddr) ENDS(haptic) ENDS(imu)
-ENDS(goodix) ENDS(fts) ENDS(synaptics) ENDS(synaptics_rmi4) ENDS(ft5x06) ENDS(touch_spi) ENDS(torch) ENDS(backlight) ENDS(display) ENDS(thermal)
+ENDS(goodix) ENDS(fts) ENDS(synaptics) ENDS(synaptics_rmi4) ENDS(ft5x06) ENDS(touch_spi) ENDS(torch) ENDS(charger) ENDS(backlight) ENDS(display) ENDS(thermal)
 ENDS(scmi_perf) ENDS(camera) ENDS(mic) ENDS(virtio_net) ENDS(virtio_input) ENDS(virtio_sound) ENDS(virtio_blk)
 
 #pragma GCC diagnostic ignored "-Wformat"
@@ -78,7 +78,7 @@ all_once(const char *touch)
 {
 	static const char *const every[] = {
 		"darwin_bt_uart_init ", "darwin_input_init ", "darwin_board_init ", "darwin_scmi_perf_init ", "darwin_cpufreq_init ", "darwin_virtio_input_init ", "darwin_prof_start ",
-		"darwin_buttons_init ", "darwin_rtc_init ", "darwin_battery_init ", "darwin_ufs_init ", "darwin_net_init ", "darwin_display_scan_init ", "darwin_adreno_init ",
+		"darwin_buttons_init ", "darwin_rtc_init ", "darwin_battery_init ", "darwin_charger_init ", "darwin_usb_log_init ", "darwin_ufs_init ", "darwin_net_init ", "darwin_display_scan_init ", "darwin_adreno_init ",
 		"darwin_panel_init ", "darwin_backlight_init ", "darwin_thermal_init ", "darwin_wifi_init ", "wcn3990_mpss_init ", "darwin_adsp_init ", "darwin_mpss_init ", "darwin_audio_init ",
 		"darwin_virtio_sound_init ", "darwin_speaker_init ", "darwin_haptic_init ", "darwin_imu_init ", "darwin_torch_init ", "darwin_camera_init ",
 		"darwin_virtio_blk_init ", "darwin_sparse_init ", "darwin_apfs_check_init ", "darwin_bt_wcn6750_init ", "darwin_hid_init ",
@@ -225,12 +225,12 @@ static void
 stopped_in_order(void)
 {
 	darwin_drivers_stop();
-	CHECK(strcmp(started, "darwin_adreno_stop darwin_wifi_stop wcn3990_mpss_stop darwin_adsp_stop darwin_mpss_stop ") == 0, "%s", started);
+	CHECK(strcmp(started, "darwin_usb_log_stop darwin_adreno_stop darwin_wifi_stop wcn3990_mpss_stop darwin_adsp_stop darwin_mpss_stop ") == 0, "%s", started);
 }
 
 static const char all_endings[] =
     "bt_uart ufs adreno wifi bt_wcn6750 adsp mpss ddr haptic imu goodix fts synaptics synaptics_rmi4 ft5x06 touch_spi torch "
-    "backlight display thermal scmi_perf camera mic virtio_net virtio_input virtio_sound virtio_blk ";
+    "charger backlight display thermal scmi_perf camera mic virtio_net virtio_input virtio_sound virtio_blk ";
 
 static void
 put_away(void)

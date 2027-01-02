@@ -498,7 +498,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (usb_log_requested) {
 		static const char prefix[] = "usb_log_pa=0x";
 		static const char hex[] = "0123456789abcdef";
-		uint64_t address = (uint64_t)(uintptr_t)usb_log_dma;
+		uint64_t address = usb_log_dma_address();
 
 		for (const char *c = prefix; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 			ba->commandLine[n++] = *c;

@@ -45,6 +45,13 @@
 		                                // the vendor's, whose reg is the whole 16 MiB block, 0x100000 above it
 	};
 
+	// The USB device controller (qcom,CODENAME-dwc3) and its wrapper, for the kernel's USB log
+	// (boot-arg usb_log=1, bsd/dev/board/core/usb_log.c): the driver drives the controller's device half itself.
+	usb {
+		controller = <0x0a600000>;      // the controller's registers (dwc3@a600000, reg "dwc3-regs" without offset)
+		wrapper = <0x0a6f8800>;         // the wrapper's (the same node's reg "dwc3-wrapper": QSCRATCH)
+	};
+
 	// The PMIC arbiter (qcom,spmi-pmic-arb), by its reg-names: for the features "buttons-pmic",
 	// "torch-pm8350c" and "camera-sm7325".
 	spmi {

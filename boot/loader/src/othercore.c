@@ -327,11 +327,21 @@ static int charger_enabled;
 
 /*
  * The DMA area of the kernel's USB log service (bsd/dev/board/usb_log.c, boot-arg usb_log=1): event ring, TRBs and
- * the data buffer, one 16 KiB page aligned to the page and below 4 GiB. The kernel maps it uncached and drives the
- * USB controller itself; the loader leaves the cable alone for that run (usb_log_requested).
+ * the data buffer, 16 KiB aligned to the kernel's page and below 4 GiB. The kernel maps it uncached and drives the
+ * USB controller itself; the loader leaves the cable alone for that run (usb_log_requested). The area is aligned
+ * to a 4 KiB page and the 16 KiB block inside it chosen at run time: the loader's PE/COFF target refuses a static
+ * alignment over 8 KiB (usb_log_dma_address()).
  */
-static uint8_t usb_log_dma[0x4000] __attribute__((aligned(0x4000)));
+static uint8_t usb_log_dma_area[0x8000] __attribute__((aligned(0x1000)));
 static int usb_log_requested;
+
+static uint64_t
+usb_log_dma_address(void)
+{
+	uint64_t address = (uint64_t)(uintptr_t)usb_log_dma_area;
+
+	return (address + 0x3fff) & ~(uint64_t)0x3fff;
+}
 
 /* The screen recording the last kernel left in memory, if it made one ("oem recording" stages it). */
 static const char *recording_data;

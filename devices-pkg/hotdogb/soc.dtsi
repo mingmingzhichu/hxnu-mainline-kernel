@@ -45,6 +45,13 @@
 		tlmm = <0x03d00000>;            // pinctrl@3100000 tile "south" (0x300000 at 0x03d00000); 0x1000 * pin within it
 	};
 
+	// The USB device controller (qcom,dwc3@a600000) and its wrapper, for the kernel's USB log (boot-arg
+	// usb_log=1, core/usb_log.c): stock DT's dwc3@a600000 reg "dwc3-regs" and "dwc3-wrapper".
+	usb {
+		controller = <0x0a600000>;      // the controller's registers
+		wrapper = <0x0a6f8800>;         // its QSCRATCH wrapper
+	};
+
 	// The way to the SoC's other processors (qcom,smem / qcom,aoss-qmp / IPCC), for Wi-Fi's MPSS.
 	ipc {
 		aoss = <0x0c300000>;            // power-management@c300000 (qcom,sm8150-aoss-qmp)
