@@ -39,6 +39,50 @@ static struct darwin_qrtr_router qrtr = {
 
 static volatile bool link_wanted, link_runs;            /* the thread is to listen; it has not ended */
 
+/*
+ * GLINK's descriptor (478, 32 bytes) and our queue (479, 16 KiB): Linux's qcom_glink_smem.c makes both on the
+ * AP side before it starts the remote, and reuses them if there (qcom_smem_alloc with EEXIST). The DSP makes its
+ * own queue (480, 16 KiB) once it runs. On phones whose boot chain made 478/479 they are found and kept; here it
+ * does not, and without them step 8 (darwin_glink_find) fails on "ours 0 of 0 bytes".
+ */
+#define GLINK_ITEM_DESCRIPTOR_BYTES     32
+#define GLINK_ITEM_OUR_QUEUE_BYTES      16384
+
+static void
+glink_items_make(void)
+{
+	static const struct {
+		uint32_t item, bytes;
+		const char *what;
+	} items[] = {
+		{ GLINK_ITEM_DESCRIPTOR, GLINK_ITEM_DESCRIPTOR_BYTES, "descriptor" },
+		{ GLINK_ITEM_OUR_QUEUE, GLINK_ITEM_OUR_QUEUE_BYTES, "our queue" },
+	};
+	uint32_t cacheline = 0, size = 0, found = 0;
+	const uint32_t partition = darwin_soc_smem_partition(SMEM_US, REMOTE_HOST, &cacheline, &size);
+
+	if (partition == 0) {
+		LINK_SAY(BRINGUP_OF ": glink: no shared-memory partition with " REMOTE ": its two items cannot be made\n");
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+		uint32_t holder = 0;
+		const char *problem;
+
+		if (smem_item(items[i].item, &found) != 0) {
+			continue;
+		}
+		problem = darwin_soc_smem_make(partition, items[i].item, items[i].bytes, &holder);
+		if (problem != NULL) {
+			LINK_SAY(BRINGUP_OF ": glink: item %u (%s) not made: %s (the lock was processor %u's)\n", items[i].item,
+			    items[i].what, problem, holder);
+		} else {
+			LINK_SAY(BRINGUP_OF ": glink: item %u (%s) made here, %u bytes\n", items[i].item, items[i].what,
+			    items[i].bytes);
+		}
+	}
+}
+
 /* Our two marks to zero, before the DSP starts: it reads our queue from the start when it comes up. */
 static void __attribute__((unused))
 glink_reset(void)
@@ -49,6 +93,7 @@ glink_reset(void)
 	glink.apcs = bell_apcs() ? apcs.base : 0;
 	glink.apcs_bit = REMOTE_APCS_GLINK;
 	hold(true);
+	glink_items_make();
 	darwin_glink_reset(&glink);
 }
 
