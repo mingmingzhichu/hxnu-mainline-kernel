@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'macOS runner label (default macos-26; macos-15 if the 26 pool is full)'
+        # arm64 only: Homebrew publishes bottles for arm64 macOS (sequoia/tahoe), none for Intel macOS, so an
+        # Intel runner builds llvm and every other tool from source (hours in ./configure)
+        description: 'macOS runner label (arm64 only: macos-15 or macos-26)'
         required: false
-        default: macos-26
+        default: macos-15
         type: choice
         options:
-          - macos-26
           - macos-15
-          - macos-26-intel
-          - macos-15-intel
+          - macos-26
   push:
 
 # one build per ref: a queue of duplicate dispatches is cancelled down to the latest
@@ -28,8 +28,8 @@ permissions:
 
 jobs:
   kernel:
-    # (the default image is macOS 26 arm64; dispatch can pick macos-15 or an Intel image when that pool is full)
-    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
+    # (arm64 images only: macos-15 is the one the builds have run on, macos-26 the other arm64 pool to try on dispatch)
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     env:
       # the hotdogb package lives beside the code in this fork (devices-pkg/hotdogb), not in pexpert/boards:
