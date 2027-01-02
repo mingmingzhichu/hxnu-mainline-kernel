@@ -97,6 +97,10 @@ jobs:
           bison --version | head -1
           flex --version
           echo "SDK: $DARWIN_SDK"
+          # the small image of this port mounts at /hakios (inject.conf, /hakios/bin, /hakios/share/gpu-cache),
+          # not /darwin: without this the plug-in looks for its stage-cache seed and QuartzCore-default.metallib
+          # under a path that does not exist and never takes a seed stage
+          export GPU_IMAGE_ROOT=/hakios
           bash gpu/build.sh
           file gpu/out/plugin/Gpu
           ls -la gpu/out/plugin/Gpu
