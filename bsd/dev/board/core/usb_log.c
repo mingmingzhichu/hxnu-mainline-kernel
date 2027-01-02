@@ -619,6 +619,95 @@ usb_log_begin(void)
 	return 0;
 }
 
+/*
+ * usb_log_probe=1: only look -- the board's addresses, the clocks' state, the SMMU's streams and banks, and the
+ * controller's registers as the loader left them -- and say so through the console (the loader still has the cable,
+ * so fastboot oem log carries it). For a run where the USB log never comes up: the code usb_log_begin() would
+ * return is worked out here without touching the controller.
+ */
+static void
+usb_log_probe(void)
+{
+	const struct darwin_board *board = darwin_board();
+	uint32_t g004, g010, g078, id0, id1, page, matches, banks, first;
+
+	printf("usb_log probe: board gcc=%#x smmu.apps=%#x usb.controller=%#x usb.wrapper=%#x\n",
+	    board->clocks.gcc, board->smmu.apps, board->usb.controller, board->usb.wrapper);
+	if (board->clocks.gcc == 0 || board->smmu.apps == 0 || board->usb.controller == 0 || board->usb.wrapper == 0) {
+		printf("usb_log probe: board data missing (begin 11)\n");
+		return;
+	}
+	usb_log_gcc = ml_io_map(board->clocks.gcc, 0x90000);
+	if (!usb_log_gcc) {
+		printf("usb_log probe: gcc map failed (begin 2)\n");
+		return;
+	}
+	g004 = misc_rd(usb_log_gcc, 0xf004);
+	g010 = misc_rd(usb_log_gcc, 0xf010);
+	g078 = misc_rd(usb_log_gcc, 0xf078);
+	printf("usb_log probe: gcc 0xf004=%#x 0xf010=%#x 0xf078=%#x%s%s\n", g004, g010, g078,
+	    !(g004 >> 31) ? " (no power domain, begin 3)" : "",
+	    (g010 >> 31) || (g078 >> 31) ? " (a clock is off, begin 4)" : "");
+	usb_log_smmu = ml_io_map(board->smmu.apps, USB_LOG_SMMU_SIZE);
+	if (!usb_log_smmu) {
+		printf("usb_log probe: smmu map failed (begin 5)\n");
+		return;
+	}
+	id0 = smmu_rd(0x20);
+	id1 = smmu_rd(0x24);
+	page = id1 >> 31 ? 0x10000 : 0x1000;
+	matches = id0 & 255;
+	banks = id1 & 255;
+	first = (1u << (((id1 >> 28) & 7) + 1)) * page;
+	printf("usb_log probe: smmu id0=%#x id1=%#x: %u streams %u banks, %#x each from %#x\n", id0, id1, matches,
+	    banks, page, first);
+	if (!matches || matches > 128 || !banks || banks > 128 || first + banks * page > USB_LOG_SMMU_SIZE) {
+		printf("usb_log probe: smmu layout out of range (stream 1)\n");
+	} else {
+		unsigned found = 0, ours = 0;
+		uint64_t used[2] = { 0 };
+
+		for (unsigned i = 0; i < matches; i++) {
+			uint32_t m = smmu_rd(0x800 + 4 * i), c = smmu_rd(0xc00 + 4 * i);
+
+			if (!(m >> 31)) {
+				continue;
+			}
+			found++;
+			if (!((USB_LOG_STREAM ^ m) & ~(m >> 16) & 0x7fff)) {
+				ours = i;
+				printf("usb_log probe: smmu entry %u has stream %#x (mask %#x, ctx %#x): stream 2\n",
+				    i, USB_LOG_STREAM, m, c);
+			}
+			if (!((c >> 16) & 3)) {
+				used[(c & 255) / 64 % 2] |= 1ull << (c & 63);
+			}
+		}
+		if (!ours) {
+			unsigned bank = banks;
+
+			for (unsigned i = 0; i < banks && bank == banks; i++) {
+				if (!(used[i / 64] >> (i & 63) & 1) && !(smmu_rd(first + i * page) & 1) && !smmu_rd(page + 4 * i)) {
+					bank = i;
+				}
+			}
+			printf("usb_log probe: smmu %u streams in use, %u banks; a bank for it would be %d\n", found, banks,
+			    bank == banks ? -1 : (int)bank);
+		}
+	}
+	usb_log_regs = ml_io_map(board->usb.controller, DWC_BYTES);
+	usb_log_wrapper = ml_io_map(board->usb.wrapper, 0x100);
+	if (!usb_log_regs || !usb_log_wrapper) {
+		printf("usb_log probe: controller map failed regs=%#lx wrapper=%#lx (begin 5)\n",
+		    (unsigned long)usb_log_regs, (unsigned long)usb_log_wrapper);
+		return;
+	}
+	printf("usb_log probe: GCTL=%#x DCTL=%#x DCFG=%#x DSTS=%#x DEVTEN=%#x GEVNTCNT=%#x GSNPSID=%#x\n",
+	    dwc_rd(DWC_GCTL), dwc_rd(DWC_CONTROL), dwc_rd(DWC_CONFIG), dwc_rd(DWC_STATUS), dwc_rd(DWC_ENABLE),
+	    dwc_rd(DWC_EVENT_COUNT), dwc_rd(0xc120));
+	printf("usb_log probe: wrapper 0x10=%#x 0x30=%#x\n", misc_rd(usb_log_wrapper, 0x10), misc_rd(usb_log_wrapper, 0x30));
+}
+
 static void
 usb_log_thread(void *arg __unused, wait_result_t wait_result __unused)
 {
@@ -662,11 +751,14 @@ usb_log_thread(void *arg __unused, wait_result_t wait_result __unused)
 void
 darwin_usb_log_init(void)
 {
-	uint32_t enabled = 0;
+	uint32_t enabled = 0, probe = 0;
 	uint64_t pa = 0;
 	vm_offset_t page;
 	thread_t thread;
 
+	if (PE_parse_boot_argn("usb_log_probe", &probe, sizeof(probe)) && probe) {
+		usb_log_probe();
+	}
 	if (!PE_parse_boot_argn("usb_log", &enabled, sizeof(enabled)) || !enabled) {
 		return;
 	}
