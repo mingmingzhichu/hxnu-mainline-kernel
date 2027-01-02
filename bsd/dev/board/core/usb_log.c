@@ -311,7 +311,7 @@ static const uint8_t usb_log_msos_desc[] = {
 static unsigned
 usb_log_string(unsigned which, volatile uint8_t *out)
 {
-	static const char *const text[] = { NULL, "HakiOS", "OnePlus 7T hotdogb log", "hotdogb-usb-log" };
+	static const char *const text[] = { NULL, "HackiOS", "OnePlus 7T hotdogb log", "hotdogb-usb-log" };
 
 	if (which == 0) {
 		out[0] = 4;
@@ -339,7 +339,7 @@ usb_log_text(char *out, unsigned room)
 {
 	struct msgbuf *m = msgbufp;
 	char text[128];
-	int length = snprintf(text, sizeof(text), "HakiOS hotdogb: usb log ready, kernel log %d bytes\n",
+	int length = snprintf(text, sizeof(text), "HackiOS hotdogb: usb log ready, kernel log %d bytes\n",
 	    m != NULL ? m->msg_size : 0);
 
 	if (length < 0) {
