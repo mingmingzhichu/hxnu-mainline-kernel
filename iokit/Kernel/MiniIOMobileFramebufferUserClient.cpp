@@ -35,6 +35,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	static void vsyncFired(thread_call_param_t self, thread_call_param_t unused);
 	void vsync(void);
 	void armVSync(void);
+	bool vsyncAsked(void);
 
 public:
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
@@ -135,6 +136,19 @@ IOMobileFramebufferUserClient::free(void)
 	IOUserClient::free();
 }
 
+/* With the lock held: a refresh notification still asked for, even one whose port is not there yet. The beat runs while
+ * one is; a port that goes and comes again does not stop it, so the callback that arrived meanwhile is still served. */
+bool
+IOMobileFramebufferUserClient::vsyncAsked(void)
+{
+	for (unsigned i = 0; i < sizeof(kFBVSyncTypes) / sizeof(kFBVSyncTypes[0]); i++) {
+		if (fCallbacks[kFBVSyncTypes[i]] != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 IOReturn
 IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t refCon)
 {
@@ -147,7 +161,7 @@ IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port, UInt32
 	IOLockLock(fLock);
 	old = fPorts[type];
 	fPorts[type] = port;
-	if (vsyncType(type) && port != NULL && fCallbacks[type] != 0 && !fVSyncRunning && !fClosed) {
+	if (vsyncType(type) && port != NULL && !fVSyncRunning && !fClosed && vsyncAsked()) {
 		/* (the refreshes asked for before there was a port to send them to stopped at the first: started again) */
 		fVSyncRunning = true;
 		armVSync();
@@ -236,7 +250,7 @@ IOMobileFramebufferUserClient::vsync(void)
 	OSAsyncReference64 ref;
 	io_user_reference_t args[6];
 	uint64_t now, period;
-	bool send = false;
+	bool send = false, stopped = false;
 
 	IOLockLock(fLock);
 	now = fVSyncTime;
@@ -251,9 +265,12 @@ IOMobileFramebufferUserClient::vsync(void)
 			live++;
 		}
 	}
-	if (fClosed || live == 0) {
+	/* the beat runs while any refresh callback is asked for (one without a port yet keeps it running: a port that is
+	 * being swapped under it would otherwise stop it and the next refresh never come) */
+	if (fClosed || !vsyncAsked()) {
 		fVSyncRunning = false;
-	} else {
+		stopped = true;
+	} else if (live != 0) {
 		fVSyncCount++;
 		args[0] = (uint32_t) now;
 		args[1] = now >> 32;
@@ -277,6 +294,8 @@ IOMobileFramebufferUserClient::vsync(void)
 			setAsyncReference64(ref, fPorts[t], fCallbacks[t], fRefcons[t], fTask);
 			sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
 		}
+	} else {
+		armVSync();
 	}
 	IOLockUnlock(fLock);
 	if (send) {
@@ -287,7 +306,7 @@ IOMobileFramebufferUserClient::vsync(void)
 			/* tl: y COUNT due DUE late US: a refresh told to the window server over a millisecond late */
 			darwin_tl("tl: y %llu due %llu late %llu\n", fVSyncCount, micros(now), late / NSEC_PER_USEC);
 		}
-	} else if (gTouchLat) {
+	} else if (gTouchLat && stopped) {
 		darwin_tl("tl: Y off at %llu\n", micros(mach_absolute_time()));
 	}
 }
@@ -436,9 +455,15 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			darwin_tl("tl: Y %s at %llu\n", in[0] != 0 ? (fVSyncRunning ? "on-running" : "on") : "asked-off",
 			    micros(mach_absolute_time()));
 		}
-		if (vsyncType(in[2]) && in[0] != 0 && !fVSyncRunning && !fClosed) {
-			fVSyncRunning = true;
-			armVSync();
+		if (vsyncType(in[2])) {
+			if (in[0] != 0 && !fVSyncRunning && !fClosed) {
+				fVSyncRunning = true;
+				armVSync();
+				IOLog("MiniIOMobileFramebuffer: the refresh beat on for type %u (notifications)\n", (unsigned) in[2]);
+			} else if (in[0] == 0 && fVSyncRunning && !vsyncAsked()) {
+				fVSyncRunning = false;
+				IOLog("MiniIOMobileFramebuffer: the refresh beat off: no refresh callback is asked for\n");
+			}
 		}
 		IOLockUnlock(fLock);
 		return kIOReturnSuccess;
