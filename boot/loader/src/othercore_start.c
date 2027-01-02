@@ -199,8 +199,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			block_poll();
 		}
 		touch_uefi_poll();
-		watch_stage(WATCH_USB, 0);
-		usb_poll_command();
+		if (!usb_log_requested) {
+			watch_stage(WATCH_USB, 0);
+			usb_poll_command();
+		}
 		watch_stage(WATCH_PAUSE, 0);
 		if (block_enabled) {
 			/*

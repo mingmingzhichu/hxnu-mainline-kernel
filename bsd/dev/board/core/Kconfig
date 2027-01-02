@@ -8,6 +8,14 @@ config BOARD
 
 menu "Debugging"
 
+config USB_LOG
+	bool "The kernel's log read over the USB cable"
+	default y
+	help
+	  boot-arg usb_log=1: the kernel's message buffer (msgbuf) as a USB device on the phone's DWC3 controller,
+	  read from a host through the controller's control endpoint (bsd/dev/board/usb_log.c). The loader gives
+	  the controller's DMA page (usb_log_pa=) and leaves the cable to the kernel for that run.
+
 config PROFILER
 	bool "A sampling profiler of a process"
 	default y

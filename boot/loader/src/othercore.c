@@ -328,6 +328,14 @@ static efi_charger_ex *CHARGER_EX;
 static efi_qcom_charger *QCOM_CHARGER;
 static int charger_enabled;
 
+/*
+ * The DMA area of the kernel's USB log service (bsd/dev/board/usb_log.c, boot-arg usb_log=1): event ring, TRBs and
+ * the data buffer, one 16 KiB page aligned to the page and below 4 GiB. The kernel maps it uncached and drives the
+ * USB controller itself; the loader leaves the cable alone for that run (usb_log_requested).
+ */
+static uint8_t usb_log_dma[0x4000] __attribute__((aligned(0x4000)));
+static int usb_log_requested;
+
 /* The screen recording the last kernel left in memory, if it made one ("oem recording" stages it). */
 static const char *recording_data;
 static uint64_t recording_len;

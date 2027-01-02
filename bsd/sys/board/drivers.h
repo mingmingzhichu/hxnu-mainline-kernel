@@ -42,6 +42,7 @@ void darwin_prof_start(void);          /* darwin_prof=NAME: a sampling profiler 
 void darwin_buttons_init(void);        /* buttons=1: the power and volume keys */
 void darwin_rtc_init(void);            /* the PMIC's clock, read once (rtc=0: not read) */
 void darwin_battery_init(void);        /* battery=1: the charger's state, which the loader shares */
+void darwin_usb_log_init(void);        /* usb_log=1: the kernel's log (msgbuf) read over the USB cable */
 void darwin_ufs_init(void);            /* ufs=2 to xnuloader: the phone's storage, read only, through the loader */
 void darwin_net_init(void);            /* en0, if there is something to carry its frames: sys/board/net.h */
 void darwin_display_scan_init(void);   /* display_probe=1, display_clocks=1: what the firmware left the display doing, in the log */
@@ -84,6 +85,7 @@ void darwin_apfs_check_init(void);     /* (APFS) the checks of the file system a
 /* ---- stopped ---- */
 
 void darwin_var_save_on_return(void);  /* first of all, while the system is still whole: the data volume into the flash (ufs.c) */
+void darwin_usb_log_stop(void);        /* the USB log's polling thread told to leave the controller alone */
 void darwin_adreno_stop(void);         /* the GPU kept for the system given back */
 void darwin_wifi_stop(void);           /* the Wi-Fi DSP shut down, if it was started */
 void wcn3990_mpss_stop(void);          /* the modem and its Wi-Fi shut down, if they were started */

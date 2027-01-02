@@ -152,6 +152,9 @@ darwin_drivers_init(void)
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		darwin_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */
 	}
+	if (CONFIG_USB_LOG) {
+		darwin_usb_log_init();  /* boot-arg usb_log=1: the kernel's log over the cable (bsd/dev/board/core/usb_log.c) */
+	}
 	if (CONFIG_QCOM_UFS) {
 		darwin_ufs_init();  /* the phone's storage, read only */
 	}
@@ -243,6 +246,7 @@ darwin_drivers_init(void)
 void
 darwin_drivers_stop(void)
 {
+	darwin_usb_log_stop();          /* the USB log's thread stops polling the controller */
 	darwin_adreno_stop();           /* a GPU kept for the system is given back while there is a thread to wait in */
 	darwin_wifi_stop();
 	wcn3990_mpss_stop();
